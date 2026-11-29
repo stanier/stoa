@@ -35,6 +35,14 @@ var allowedMIMETypes = map[string]bool{
 	"application/pdf":  true,
 	"text/plain":       true,
 	"application/json": true,
+	// Audio is accepted for transcription only: webd deletes an audio upload
+	// once it has handed it to agentd, which keeps the transcript.
+	"audio/mpeg": true,
+	"audio/wav":  true,
+	"audio/mp4":  true,
+	"audio/ogg":  true,
+	"audio/webm": true,
+	"audio/flac": true,
 }
 
 // UploadResult is returned to the browser after a successful upload.
@@ -45,7 +53,8 @@ type UploadResult struct {
 	AttachmentID string `json:"attachment_id,omitempty"` // opaque token (S3 mode)
 	Path         string `json:"path,omitempty"`          // local filesystem path (fallback mode)
 	Name         string `json:"name"`
-	Size int64  `json:"size"`
+	Size         int64  `json:"size"`
+	MimeType     string `json:"mime_type,omitempty"` // type detected from the file's bytes
 }
 
 // handleUpload handles POST /api/upload (multipart/form-data, field "file").
@@ -82,6 +91,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	detectedType := http.DetectContentType(sniff[:n])
 	// DetectContentType may return "text/plain; charset=utf-8" — strip parameters.
 	mimeBase := strings.SplitN(detectedType, ";", 2)[0]
+	if audio := sniffAudio(sniff[:n], header.Filename); audio != "" {
+		mimeBase = audio
+	}
 	if !allowedMIMETypes[mimeBase] {
 		http.Error(w, fmt.Sprintf("file type %q not allowed", mimeBase), http.StatusUnsupportedMediaType)
 		return
@@ -101,6 +113,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 
 	var result UploadResult
 	result.Name = header.Filename
+	result.MimeType = mimeBase
 
 	if s.s3 != nil {
 		attachmentID, written, err := s.uploadToS3(r, objectKey, file, header.Size)
@@ -240,11 +253,21 @@ func (s *Server) resolveS3Attachment(ctx context.Context, attachmentID string) (
 // resolveLocalAttachment reads an uploaded file from the local upload directory.
 // The path is validated to be within the configured upload dir.
 func resolveLocalAttachment(path string) ([]byte, error) {
+	absPath, err := localUploadPath(path)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(absPath)
+}
+
+// localUploadPath cleans a browser-supplied upload path and checks that it
+// names a file inside the upload directory.
+func localUploadPath(path string) (string, error) {
 	uploadDir := envOr("WEBD_UPLOAD_DIR", "/tmp/mcp-workspace/"+uploadSubDir)
 	absPath := filepath.Clean(path)
 	dirWithSep := uploadDir + string(filepath.Separator)
 	if absPath != uploadDir && !strings.HasPrefix(absPath, dirWithSep) {
-		return nil, fmt.Errorf("path outside upload directory")
+		return "", fmt.Errorf("path outside upload directory")
 	}
-	return os.ReadFile(absPath)
+	return absPath, nil
 }

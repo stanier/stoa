@@ -90,6 +90,8 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("/api/sessions", s.requireAuth(http.HandlerFunc(s.handleSessionsProxy)))
 	s.mux.Handle("/api/sessions/", s.requireAuth(http.HandlerFunc(s.handleSessionsProxy)))
 	s.mux.Handle("/api/models", s.requireAuth(http.HandlerFunc(s.handleModelsProxy)))
+	s.mux.Handle("/api/speech", s.requireAuth(http.HandlerFunc(s.handleSpeechProxy)))
+	s.mux.Handle("/api/speech/", s.requireAuth(http.HandlerFunc(s.handleSpeechProxy)))
 	s.mux.Handle("/api/decisions", s.requireAuth(http.HandlerFunc(s.handleDecisionsProxy)))
 	s.mux.Handle("/api/decision-graphs", s.requireAuth(http.HandlerFunc(s.handleDecisionGraphsProxy)))
 	s.mux.Handle("/api/decision-graphs/", s.requireAuth(http.HandlerFunc(s.handleDecisionGraphsProxy)))

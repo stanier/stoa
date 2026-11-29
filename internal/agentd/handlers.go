@@ -824,13 +824,12 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 
 		switch msg.Type {
 		case agentproto.MessageTypeSendMessage:
-			if msg.SendMessage == nil || (msg.SendMessage.Content == "" && len(msg.SendMessage.ImageParts) == 0) {
+			if msg.SendMessage == nil {
 				continue
 			}
-			content := msg.SendMessage.Content
-			imageParts := make([]chat.ImagePart, len(msg.SendMessage.ImageParts))
-			for i, ip := range msg.SendMessage.ImageParts {
-				imageParts[i] = chat.ImagePart{URL: ip.URL, Detail: ip.Detail}
+			turn := userTurnFromPayload(msg.SendMessage)
+			if turn.empty() {
+				continue
 			}
 
 			// Acquire the semaphore (non-blocking). Reject if previous loop is still running.
@@ -848,7 +847,7 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 			// process "perm_response" messages while the loop is executing.
 			go func() {
 				defer func() { <-agentSem }()
-				finalContent, finalThinking, inputTokens, outputTokens, err := handleMessage(s, sess, content, imageParts, sendEvent)
+				finalContent, finalThinking, inputTokens, outputTokens, err := handleMessage(s, sess, turn, sendEvent)
 				sess.mu.Lock()
 				sess.totalOutputTokens += outputTokens
 				sess.mu.Unlock()

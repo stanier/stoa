@@ -3,6 +3,7 @@ package agentd
 import (
 	"context"
 	"fmt"
+	"github.com/stanier/stoa/internal/artifacts"
 	"net/http"
 	"strings"
 	"sync"
@@ -12,12 +13,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/stanier/stoa/internal/agentdb"
-	"github.com/stanier/stoa/internal/chat"
-	"github.com/stanier/stoa/internal/agentskills"
 	"github.com/stanier/stoa/internal/agents/personas"
-	"github.com/stanier/stoa/internal/app"
+	"github.com/stanier/stoa/internal/agentskills"
 	"github.com/stanier/stoa/internal/apikeydclient"
+	"github.com/stanier/stoa/internal/app"
 	"github.com/stanier/stoa/internal/authdclient"
+	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/config"
 	"github.com/stanier/stoa/internal/llm"
 	"github.com/stanier/stoa/internal/llm/cache"
@@ -35,13 +36,13 @@ type Server struct {
 	llmClient        llm.Client
 	llmCache         *cache.MemoryCache // non-nil when response caching is enabled
 	providerRegistry *llm.ProviderRegistry
-	skillRegistry *skills.Registry
-	promptReg     *prompts.Registry
-	personaReg    *personas.Registry
-	permsSetup    *app.PermissionsSetup // may be nil when permissions disabled
-	permRouter    *permRouter           // routes permsSetup's events per session; nil when permissions disabled
-	mcpManager    *mcp.ServerManager   // may be nil if no MCP configured
-	agentSkills   []*agentskills.SkillMetadata
+	skillRegistry    *skills.Registry
+	promptReg        *prompts.Registry
+	personaReg       *personas.Registry
+	permsSetup       *app.PermissionsSetup // may be nil when permissions disabled
+	permRouter       *permRouter           // routes permsSetup's events per session; nil when permissions disabled
+	mcpManager       *mcp.ServerManager    // may be nil if no MCP configured
+	agentSkills      []*agentskills.SkillMetadata
 
 	// Auth — authdClient is set when AGENTD_AUTHD_URL is configured (production).
 	authdClient   *authdclient.Client
@@ -63,8 +64,13 @@ type Server struct {
 	// When nil, falls back to filesystem (AGENTD_SESSION_DIR).
 	agentDB *agentdb.DB
 
-	metrics    *Metrics
-	promReg    *prometheus.Registry
+	// attachments reads uploaded images back from S3 so a session restored
+	// from Postgres can show the model its earlier images again. Optional:
+	// without it those images become a text note.
+	attachments *artifacts.Store
+
+	metrics        *Metrics
+	promReg        *prometheus.Registry
 	metricsHandler http.Handler
 
 	sessions map[string]*Session
@@ -237,6 +243,19 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		logging.Infof("agentd: session persistence via Postgres")
 	}
 
+	// Attachment store — optional, for images in restored sessions.
+	if acfg, ok, err := artifacts.ConfigFromEnv("GARAGE_"); err != nil {
+		logging.Warnf("agentd: attachment store disabled: %v", err)
+	} else if ok {
+		st, err := artifacts.New(acfg)
+		if err != nil {
+			logging.Warnf("agentd: attachment store disabled: %v", err)
+		} else {
+			s.attachments = st
+			logging.Infof("agentd: attachment store enabled (bucket %s)", acfg.Bucket)
+		}
+	}
+
 	// Seed agent registry from config personas (idempotent — ON CONFLICT DO NOTHING).
 	if s.agentDB != nil {
 		seedCtx, seedCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -359,6 +378,8 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("/decision-graphs", s.handleDecisionGraphs)
 	mux.HandleFunc("/decision-graphs/", s.handleDecisionGraphByID)
 	mux.HandleFunc("/realtime", s.handleRealtime)
+	mux.HandleFunc("/speech", s.handleSpeech)
+	mux.HandleFunc("/speech/", s.handleSpeech)
 	mux.Handle("/metrics", s.metricsHandler)
 
 	// Agent registry CRUD.
