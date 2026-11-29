@@ -56,7 +56,28 @@ upstreams:
   #   default_max_tokens: 4096
   #   static_models_only: true
 
+  # Speech (POST /v1/audio/transcriptions, /v1/audio/speech, GET /v1/audio/voices
+  # and input_audio in chat completions) is served by openai-dialect upstreams.
+  # The audio block describes the backend's quirks; see docs/SPEECH.md.
+  # - name: llama
+  #   dialect: openai
+  #   api_url: http://llama:8080/v1
+  #   audio:
+  #     speech_formats: [wav, pcm]   # llama.cpp speaks wav or pcm only
+  #     native_sample_rate: 24000    # the speech model's own rate
+  #     voices: [default]            # llama.cpp has no /audio/voices
+  #     voice_aliases: {alloy: default}
+  #     default_voice: default
+  #     # speech_sse: false          # true when the backend streams speech as SSE
+  #     # transcription_stream: false # true when it streams transcriptions
+
 routes:
+  # A route can override what a model can do (input_modalities,
+  # output_modalities, tasks) and send one task to another upstream:
+  #   - model: "LFM3-Audio-*"
+  #     upstream: llama
+  #     task_upstreams: {transcription: speaches}
+  #
   # Route everything to Anthropic by default.
   # Add model-specific rules above the wildcard to split traffic.
   #

@@ -12,6 +12,15 @@ type ImagePart struct {
 	Detail string // "" | "auto" | "low" | "high"
 }
 
+// AudioPart carries one audio content part of a user message (OpenAI's
+// input_audio). Data is base64 encoded audio; Format is "wav", "mp3", etc.
+// Audio parts are forwarded in flight only: stoa keeps transcripts, never raw
+// audio, so nothing that persists messages should store them.
+type AudioPart struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
+}
+
 const (
 	RoleUser      Role = "user"
 	RoleAssistant Role = "assistant"
@@ -34,6 +43,9 @@ type Message struct {
 	// Vision content parts (user messages only). When non-nil the message
 	// carries multimodal content; Content holds any accompanying text.
 	ImageParts []ImagePart `json:"image_parts,omitempty"`
+	// Audio content parts (user messages only), forwarded in flight and
+	// never persisted (json:"-" keeps them out of file-mode session saves).
+	AudioParts []AudioPart `json:"-"`
 }
 
 func NewMessage(role Role, content string) Message {

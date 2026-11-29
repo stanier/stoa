@@ -173,7 +173,7 @@ func TestParseAnthropicMessages_URLImage(t *testing.T) {
 }
 
 func TestParseOpenAIMessages_UnsupportedPartType(t *testing.T) {
-	// input_audio must still return an error.
+	// input_audio without data or format is rejected.
 	msgs := []OpenAIMessage{
 		{
 			Role:    "user",
@@ -183,5 +183,26 @@ func TestParseOpenAIMessages_UnsupportedPartType(t *testing.T) {
 	_, err := ParseOpenAIMessages(msgs)
 	if err == nil {
 		t.Fatal("expected error for unsupported part type, got nil")
+	}
+}
+
+func TestParseOpenAIMessages_InputAudio(t *testing.T) {
+	msgs := []OpenAIMessage{{
+		Role:    "user",
+		Content: json.RawMessage(`[{"type":"text","text":"what is said?"},{"type":"input_audio","input_audio":{"data":"UklGRg==","format":"WAV"}}]`),
+	}}
+	result, err := ParseOpenAIMessages(msgs)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result[0].AudioParts) != 1 || result[0].AudioParts[0].Format != "wav" || result[0].AudioParts[0].Data != "UklGRg==" {
+		t.Fatalf("audio parts = %+v", result[0].AudioParts)
+	}
+	if !hasAudio(result) {
+		t.Error("hasAudio = false")
+	}
+	_, err = ParseOpenAIMessages([]OpenAIMessage{{Role: "assistant", Content: msgs[0].Content}})
+	if err == nil {
+		t.Error("expected error for audio in an assistant message")
 	}
 }

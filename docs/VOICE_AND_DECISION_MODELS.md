@@ -7,6 +7,11 @@ stoa can talk to two kinds of model that are not ordinary chat models:
 - **Decision models** such as Liquid AI's d1 answer questions about a
   situation with calibrated probabilities instead of generating text.
 
+Speech over the public API (transcription, text to speech, voices, audio in
+chat) now goes through the inference gateway; see [SPEECH.md](SPEECH.md). The
+realtime voice path below still dials llama.cpp directly until it moves to
+the gateway too.
+
 Both are bare bones today. This page says what works, what is stubbed, and
 where the seams for later work are.
 

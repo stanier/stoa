@@ -54,6 +54,13 @@ func (pc *LLMProviderConfig) CapabilitiesFor(model string) []string {
 	return normalizeCapabilities(caps)
 }
 
+// IsAudioModelName reports whether a model name is one of the known
+// audio-in, audio-out models (LFM*-Omni / LFM*-Audio). It is the last-resort
+// guess behind upstream-reported modalities and explicit configuration.
+func IsAudioModelName(model string) bool {
+	return voiceNameRe.MatchString(model)
+}
+
 // HasCapability reports whether model has capability cap.
 func (pc *LLMProviderConfig) HasCapability(model, cap string) bool {
 	for _, c := range pc.CapabilitiesFor(model) {
