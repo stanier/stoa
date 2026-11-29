@@ -17,9 +17,9 @@ type HookRequest struct {
 	Model     string
 	// Task is "" for chat, "speech" (Messages holds the text to speak as one
 	// user message) or "transcription".
-	Task string
-	Messages  []chat.Message
-	Tools     []llm.Tool
+	Task     string
+	Messages []chat.Message
+	Tools    []llm.Tool
 }
 
 // HookResponse carries aggregated response data to post-response hooks.

@@ -58,48 +58,48 @@ func (f *fakeAudioUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.files = append(f.files, data)
 		if form["stream"] == "true" && f.streamSSE {
 			w.Header().Set("Content-Type", "text/event-stream")
-			io.WriteString(w, "data: {\"type\":\"transcript.text.delta\",\"delta\":\"hello \"}\n\n")
-			io.WriteString(w, "data: {\"type\":\"transcript.text.delta\",\"delta\":\"world\"}\n\n")
-			io.WriteString(w, "data: {\"type\":\"transcript.text.done\",\"text\":\"hello world\",\"usage\":{\"type\":\"tokens\",\"input_tokens\":7}}\n\n")
+			_, _ = io.WriteString(w, "data: {\"type\":\"transcript.text.delta\",\"delta\":\"hello \"}\n\n")
+			_, _ = io.WriteString(w, "data: {\"type\":\"transcript.text.delta\",\"delta\":\"world\"}\n\n")
+			_, _ = io.WriteString(w, "data: {\"type\":\"transcript.text.done\",\"text\":\"hello world\",\"usage\":{\"type\":\"tokens\",\"input_tokens\":7}}\n\n")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if form["response_format"] == "verbose_json" {
-			io.WriteString(w, `{"text":"hello world","language":"english","duration":2.5,"segments":[{"id":0,"start":0,"end":1.2,"text":" hello"},{"id":1,"start":1.2,"end":2.5,"text":" world"}]}`)
+			_, _ = io.WriteString(w, `{"text":"hello world","language":"english","duration":2.5,"segments":[{"id":0,"start":0,"end":1.2,"text":" hello"},{"id":1,"start":1.2,"end":2.5,"text":" world"}]}`)
 			return
 		}
-		io.WriteString(w, `{"text":"hello world"}`)
+		_, _ = io.WriteString(w, `{"text":"hello world"}`)
 	case "/v1/audio/speech":
 		var body map[string]any
-		json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.speech = append(f.speech, body)
 		ct := f.speechCT
 		if ct == "" {
 			ct = "audio/wav"
 		}
 		w.Header().Set("Content-Type", ct)
-		w.Write(f.speechOut)
+		_, _ = w.Write(f.speechOut)
 	case "/v1/audio/voices":
 		if f.voicesRaw == "" {
 			http.NotFound(w, r)
 			return
 		}
-		io.WriteString(w, f.voicesRaw)
+		_, _ = io.WriteString(w, f.voicesRaw)
 	case "/v1/models":
 		body := f.modelsRaw
 		if body == "" {
 			body = `{"object":"list","data":[]}`
 		}
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, body)
+		_, _ = io.WriteString(w, body)
 	case "/v1/chat/completions":
 		var body map[string]any
-		json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.chat = append(f.chat, body)
 		w.Header().Set("Content-Type", "text/event-stream")
-		io.WriteString(w, `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"heard it"},"finish_reason":null}]}`+"\n\n")
-		io.WriteString(w, `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\n")
-		io.WriteString(w, "data: [DONE]\n\n")
+		_, _ = io.WriteString(w, `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"heard it"},"finish_reason":null}]}`+"\n\n")
+		_, _ = io.WriteString(w, `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	default:
 		http.NotFound(w, r)
 	}
@@ -134,10 +134,10 @@ func multipartBody(t *testing.T, fields map[string]string, file []byte) (*bytes.
 	mw := multipart.NewWriter(&buf)
 	if file != nil {
 		fw, _ := mw.CreateFormFile("file", "clip.wav")
-		fw.Write(file)
+		_, _ = fw.Write(file)
 	}
 	for k, v := range fields {
-		mw.WriteField(k, v)
+		_ = mw.WriteField(k, v)
 	}
 	mw.Close()
 	return &buf, mw.FormDataContentType()
@@ -208,7 +208,7 @@ func TestTranscriptions_Formats(t *testing.T) {
 
 	rec = doTranscribe(t, s, map[string]string{"model": "whisper", "response_format": "verbose_json"}, wav)
 	var vj map[string]any
-	json.Unmarshal(rec.Body.Bytes(), &vj)
+	_ = json.Unmarshal(rec.Body.Bytes(), &vj)
 	if vj["duration"] != 2.5 || vj["language"] != "english" || len(vj["segments"].([]any)) != 2 {
 		t.Errorf("verbose_json = %s", rec.Body)
 	}
@@ -459,20 +459,20 @@ func TestVoices(t *testing.T) {
 	})
 	rec := doJSON(t, s, http.MethodGet, "/v1/audio/voices?model=lfm3-audio", nil)
 	var got struct{ Voices []map[string]string }
-	json.Unmarshal(rec.Body.Bytes(), &got)
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
 	if rec.Code != 200 || len(got.Voices) != 2 || got.Voices[0]["id"] != "default" || got.Voices[1]["id"] != "alloy" || got.Voices[0]["model"] != "lfm3-audio" {
 		t.Fatalf("static: %d %s", rec.Code, rec.Body)
 	}
 	rec = doJSON(t, s, http.MethodGet, "/v1/audio/voices?model=kokoro", nil)
 	got.Voices = nil
-	json.Unmarshal(rec.Body.Bytes(), &got)
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
 	if len(got.Voices) != 2 || got.Voices[1]["name"] != "Adam" {
 		t.Fatalf("listed: %s", rec.Body)
 	}
 	// Without a model: every speech upstream, the anthropic one skipped.
 	rec = doJSON(t, s, http.MethodGet, "/v1/audio/voices", nil)
 	got.Voices = nil
-	json.Unmarshal(rec.Body.Bytes(), &got)
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
 	if rec.Code != 200 || len(got.Voices) != 4 {
 		t.Fatalf("all: %s", rec.Body)
 	}
@@ -528,7 +528,7 @@ func TestModels_CapabilityRecord(t *testing.T) {
 			Tasks []string
 		}
 	}
-	json.Unmarshal(rec.Body.Bytes(), &got)
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
 	byID := map[string][]string{}
 	arch := map[string]bool{}
 	for _, m := range got.Data {
@@ -563,7 +563,7 @@ func TestWAVHelpers(t *testing.T) {
 	var b bytes.Buffer
 	b.Write(wav[:12])
 	b.WriteString("LIST")
-	binary.Write(&b, binary.LittleEndian, uint32(3))
+	_ = binary.Write(&b, binary.LittleEndian, uint32(3))
 	b.Write([]byte{1, 2, 3, 0})
 	b.Write(wav[12:])
 	if got := wavSeconds(b.Bytes()); got != 0.5 {

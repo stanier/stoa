@@ -151,7 +151,7 @@ func (s *Server) handleTranscriptions(w http.ResponseWriter, r *http.Request) {
 		return e
 	})
 	if err != nil {
-		s.finishTranscription(ctx, model, nil, data, err)
+		_ = s.finishTranscription(ctx, model, nil, data, err)
 		writeOpenAIError(w, http.StatusBadGateway, "upstream error: "+err.Error())
 		return
 	}
@@ -192,7 +192,7 @@ func (s *Server) streamTranscription(ctx context.Context, w http.ResponseWriter,
 		return nil
 	})
 	if err != nil {
-		s.finishTranscription(ctx, req.Model, nil, data, err)
+		_ = s.finishTranscription(ctx, req.Model, nil, data, err)
 		writeOpenAIError(w, http.StatusBadGateway, "upstream error: "+err.Error())
 		return
 	}
@@ -218,7 +218,7 @@ func (s *Server) streamTranscription(ctx context.Context, w http.ResponseWriter,
 		logging.Warnf("infgw: transcription stream error: %v", streamErr)
 		writeSSE(w, "data: ", map[string]any{"type": "error", "error": map[string]any{"message": streamErr.Error(), "type": "api_error"}})
 		flush(w)
-		s.finishTranscription(ctx, req.Model, nil, data, streamErr)
+		_ = s.finishTranscription(ctx, req.Model, nil, data, streamErr)
 		return
 	}
 	if final == nil {

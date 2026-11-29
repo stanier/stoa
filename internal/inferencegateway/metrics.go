@@ -6,14 +6,14 @@ import (
 
 // gwMetrics holds Prometheus metric descriptors for inference-gateway.
 type gwMetrics struct {
-	completionsTotal   *prometheus.CounterVec
-	inputTokens        *prometheus.CounterVec
-	outputTokens       *prometheus.CounterVec
-	upstreamTotal      *prometheus.CounterVec
-	upstreamDuration   *prometheus.HistogramVec
-	audioRequests      *prometheus.CounterVec
-	audioSeconds       *prometheus.CounterVec
-	speechCharacters   *prometheus.CounterVec
+	completionsTotal *prometheus.CounterVec
+	inputTokens      *prometheus.CounterVec
+	outputTokens     *prometheus.CounterVec
+	upstreamTotal    *prometheus.CounterVec
+	upstreamDuration *prometheus.HistogramVec
+	audioRequests    *prometheus.CounterVec
+	audioSeconds     *prometheus.CounterVec
+	speechCharacters *prometheus.CounterVec
 }
 
 func newGWMetrics(reg prometheus.Registerer) *gwMetrics {
