@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -133,6 +134,9 @@ func NewServer(cfg Config) (*Server, error) {
 	// Record completion-level metrics via PostResponseHook so both streaming
 	// and non-streaming paths are covered without touching each handler.
 	s.hooks.PostResponse = append(s.hooks.PostResponse, func(_ context.Context, resp *HookResponse) {
+		if resp.Task != "" {
+			return // speech tasks record their own metrics
+		}
 		status := "success"
 		if resp.Err != nil {
 			status = "error"
@@ -210,6 +214,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/v1/messages", auth(http.HandlerFunc(s.handleAnthropic)))
 	// Gemini-compatible endpoints — model name is in the URL path
 	mux.Handle("/v1beta/models/", auth(http.HandlerFunc(s.handleGemini)))
+	// OpenAI-compatible speech endpoints (see audio.go)
+	mux.Handle("/v1/audio/transcriptions", auth(http.HandlerFunc(s.handleTranscriptions)))
+	mux.Handle("/v1/audio/speech", auth(http.HandlerFunc(s.handleSpeech)))
+	mux.Handle("/v1/audio/voices", auth(http.HandlerFunc(s.handleVoices)))
 	// Models listing (best-effort: return models from all upstreams)
 	mux.Handle("/v1/models", auth(http.HandlerFunc(s.handleModels)))
 	// Metrics — auth-exempt so Prometheus scrapers do not need an API key.
@@ -225,7 +233,18 @@ func (s *Server) Handler() http.Handler {
 type streamFn func(up *Upstream) (<-chan llm.StreamChunk, *llm.UpstreamHeaders, error)
 
 func (s *Server) resolveAndStream(model string, fn streamFn) (<-chan llm.StreamChunk, *llm.UpstreamHeaders, error) {
-	chain := s.router.ResolveChain(model, s.cfg.Gateway.FallbackChain)
+	return s.resolveAndStreamTask(model, "", fn)
+}
+
+// resolveAndStreamTask is resolveAndStream restricted to upstreams that
+// support task (e.g. chat with input_audio). An empty task means plain chat.
+func (s *Server) resolveAndStreamTask(model, task string, fn streamFn) (<-chan llm.StreamChunk, *llm.UpstreamHeaders, error) {
+	var chain []*Upstream
+	if task == "" {
+		chain = s.router.ResolveChain(model, s.cfg.Gateway.FallbackChain)
+	} else {
+		chain = s.router.ResolveTaskChain(model, task, s.cfg.Gateway.FallbackChain)
+	}
 	var lastErr error
 	for _, up := range chain {
 		start := time.Now()
@@ -396,6 +415,31 @@ func (s *Server) handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		tools = stripTools(tools)
 	}
 
+	// Chat with input_audio only goes to upstreams that can take it (the
+	// openai dialect), never silently to one that would drop the audio.
+	chatTask := ""
+	var audioChain []*Upstream
+	if hasAudio(messages) {
+		chatTask = taskChatAudio
+		audioChain = s.router.ResolveTaskChain(req.Model, taskChatAudio, s.cfg.Gateway.FallbackChain)
+		if len(audioChain) == 0 {
+			writeOpenAIError(w, http.StatusBadRequest, "model "+req.Model+" does not accept input_audio on this gateway")
+			return
+		}
+		actx, err := s.runPreAudio(r.Context(), &AudioHookRequest{
+			RequestID: requestIDFromContext(r.Context()),
+			Model:     req.Model,
+			Task:      "chat",
+			Upstream:  audioChain[0].Name(),
+			Parts:     audioHookParts(messages),
+		})
+		if err != nil {
+			writeOpenAIError(w, http.StatusBadRequest, "audio hook: "+err.Error())
+			return
+		}
+		r = r.WithContext(actx)
+	}
+
 	ctx, err := s.runPreRequest(r.Context(), &HookRequest{
 		RequestID: requestIDFromContext(r.Context()),
 		Model:     req.Model,
@@ -409,6 +453,9 @@ func (s *Server) handleOpenAI(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 
 	upstream := s.router.Resolve(req.Model)
+	if len(audioChain) > 0 {
+		upstream = audioChain[0]
+	}
 	id := makeID("chatcmpl")
 
 	extras := &llm.Overrides{
@@ -434,7 +481,7 @@ func (s *Server) handleOpenAI(w http.ResponseWriter, r *http.Request) {
 
 	if req.Stream {
 		if s.hooks.StreamingTransform != nil {
-			ch, headerSink, err := s.resolveAndStream(req.Model, func(up *Upstream) (<-chan llm.StreamChunk, *llm.UpstreamHeaders, error) {
+			ch, headerSink, err := s.resolveAndStreamTask(req.Model, chatTask, func(up *Upstream) (<-chan llm.StreamChunk, *llm.UpstreamHeaders, error) {
 				return up.Stream(r.Context(), messages, tools, req.Model, req.MaxTokens, req.Temperature, req.TopP, req.ToolChoice, nil, nil, "", req.ResponseFormat, extras)
 			})
 			if err != nil {
@@ -542,7 +589,7 @@ func (s *Server) handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		if len(s.hooks.ResponseTransform) > 0 {
 			// Buffer full stream so transforms can rewrite content before the client
 			// sees anything. n > 1 is not supported here; one completion is returned.
-			ch, headerSink, err := s.resolveAndStream(req.Model, func(up *Upstream) (<-chan llm.StreamChunk, *llm.UpstreamHeaders, error) {
+			ch, headerSink, err := s.resolveAndStreamTask(req.Model, chatTask, func(up *Upstream) (<-chan llm.StreamChunk, *llm.UpstreamHeaders, error) {
 				return up.Stream(r.Context(), messages, tools, req.Model, req.MaxTokens, req.Temperature, req.TopP, req.ToolChoice, nil, nil, "", req.ResponseFormat, extras)
 			})
 			if err != nil {
@@ -639,7 +686,7 @@ func (s *Server) handleOpenAI(w http.ResponseWriter, r *http.Request) {
 			wg.Add(1)
 			go func(choiceIdx int) {
 				defer wg.Done()
-				ch, sink, err := s.resolveAndStream(req.Model, func(up *Upstream) (<-chan llm.StreamChunk, *llm.UpstreamHeaders, error) {
+				ch, sink, err := s.resolveAndStreamTask(req.Model, chatTask, func(up *Upstream) (<-chan llm.StreamChunk, *llm.UpstreamHeaders, error) {
 					return up.Stream(r.Context(), messages, tools, req.Model, req.MaxTokens, req.Temperature, req.TopP, req.ToolChoice, nil, nil, "", req.ResponseFormat, extras)
 				})
 				// Keep the sink from choice 0 for rate-limit header forwarding.
@@ -1849,12 +1896,23 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	// Capabilities is omitted when no route or upstream source declares any
 	// (unknown ≠ none — the client should treat absent capabilities as
 	// "not declared" rather than "no capabilities").
+	//
+	// Architecture and Tasks are stoa's capability record (see
+	// llm.ModelCapabilities), in the shape llama.cpp and OpenRouter use.
+	// Source order: route config, then what the upstream reports, then a
+	// name-based guess for known audio models. Both are omitted when unknown.
+	type modelArch struct {
+		InputModalities  []string `json:"input_modalities,omitempty"`
+		OutputModalities []string `json:"output_modalities,omitempty"`
+	}
 	type modelObj struct {
-		ID           string   `json:"id"`
-		Object       string   `json:"object"`
-		Type         string   `json:"type"`
-		Created      int64    `json:"created"`
-		Capabilities []string `json:"capabilities,omitempty"`
+		ID           string     `json:"id"`
+		Object       string     `json:"object"`
+		Type         string     `json:"type"`
+		Created      int64      `json:"created"`
+		Capabilities []string   `json:"capabilities,omitempty"`
+		Architecture *modelArch `json:"architecture,omitempty"`
+		Tasks        []string   `json:"tasks,omitempty"`
 	}
 
 	// capsFromInfo converts an llm.ModelInfo to the normalized capability string slice.
@@ -1880,13 +1938,29 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 	// newModel builds a modelObj. Route-level config always wins; upstream-sourced
 	// capabilities fill in when no explicit route matches.
-	newModel := func(id string, upstreamCaps []string) modelObj {
+	newModel := func(id string, upstreamCaps []string, info *llm.ModelInfo) modelObj {
 		obj := modelObj{ID: id, Object: "model", Type: "model", Created: 0}
-		if route, ok := s.router.RouteFor(id); ok {
+		route, routed := s.router.RouteFor(id)
+		if routed {
 			obj.Capabilities = route.EffectiveCapabilities()
 		} else if len(upstreamCaps) > 0 {
 			obj.Capabilities = upstreamCaps
 		}
+		var rec llm.ModelCapabilities
+		if routed {
+			rec = route.ModelCapabilities()
+		}
+		if rec.Empty() && info != nil && (len(info.InputModalities) > 0 || len(info.OutputModalities) > 0) {
+			in, out := llm.NormalizeVocab(info.InputModalities), llm.NormalizeVocab(info.OutputModalities)
+			rec = llm.ModelCapabilities{InputModalities: in, OutputModalities: out, Tasks: llm.DeriveTasks(in, out, slices.Contains(obj.Capabilities, "tool_use"))}
+		}
+		if rec.Empty() {
+			rec = llm.GuessCapabilities(id)
+		}
+		if len(rec.InputModalities) > 0 || len(rec.OutputModalities) > 0 {
+			obj.Architecture = &modelArch{InputModalities: rec.InputModalities, OutputModalities: rec.OutputModalities}
+		}
+		obj.Tasks = rec.Tasks
 		return obj
 	}
 	var models []modelObj
@@ -1902,7 +1976,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			if isGlobPattern(route.Model) {
 				globs = append(globs, route.Model)
 			} else {
-				models = append(models, newModel(route.Model, nil))
+				models = append(models, newModel(route.Model, nil, nil))
 				staticSeen[route.Model] = true
 			}
 		}
@@ -1923,7 +1997,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 						for _, pattern := range globs {
 							if matched, _ := filepath.Match(pattern, mi.ID); matched {
 								if !staticSeen[mi.ID] {
-									models = append(models, newModel(mi.ID, capsFromInfo(mi)))
+									models = append(models, newModel(mi.ID, capsFromInfo(mi), &mi))
 								}
 								break
 							}
@@ -1945,7 +2019,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		s.router.IndexModels(name, ids)
 		for _, mi := range infos {
 			if !staticSeen[mi.ID] {
-				models = append(models, newModel(mi.ID, capsFromInfo(mi)))
+				models = append(models, newModel(mi.ID, capsFromInfo(mi), &mi))
 			}
 		}
 	}

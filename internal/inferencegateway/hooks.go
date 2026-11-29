@@ -15,6 +15,9 @@ const ctxRequestID contextKey = iota
 type HookRequest struct {
 	RequestID string
 	Model     string
+	// Task is "" for chat, "speech" (Messages holds the text to speak as one
+	// user message) or "transcription".
+	Task string
 	Messages  []chat.Message
 	Tools     []llm.Tool
 }
@@ -26,6 +29,7 @@ type HookRequest struct {
 type HookResponse struct {
 	RequestID    string
 	Model        string
+	Task         string // "" for chat, "transcription" (Content is the transcript) or "speech"
 	Content      string
 	ToolCalls    []llm.ToolUse
 	InputTokens  int
@@ -77,8 +81,36 @@ type StreamingTransformer interface {
 // call; errors surface there rather than here.
 type StreamingTransformFactory func(ctx context.Context, requestID, model string) StreamingTransformer
 
+// AudioHookRequest describes audio about to leave the gateway for an
+// upstream: a file sent for transcription, or input_audio parts of a chat
+// request.
+type AudioHookRequest struct {
+	RequestID string
+	Model     string
+	Task      string // "transcription" or "chat"
+	Upstream  string // name of the upstream the audio is going to
+	Parts     []AudioHookPart
+}
+
+// AudioHookPart is one piece of audio. Format is a file extension such as
+// "wav" or "mp3" when known.
+type AudioHookPart struct {
+	Data   []byte
+	Format string
+}
+
+// PreAudioHook inspects audio before it is sent upstream. Returning an error
+// blocks the request with HTTP 400.
+//
+// This is the seam for the parked audio PII pipeline: no hook is registered
+// today, so the text PII filter covers speech input text and transcripts but
+// not the audio itself. A future hook can transcribe locally, run the PII
+// hooks on the transcript, then block, redact or reroute the audio.
+type PreAudioHook func(ctx context.Context, req *AudioHookRequest) (context.Context, error)
+
 // Hooks holds optional hook slices for the proxy server.
 type Hooks struct {
+	PreAudio           []PreAudioHook
 	PreRequest         []PreRequestHook
 	ResponseTransform  []ResponseTransformHook
 	PostResponse       []PostResponseHook
@@ -92,6 +124,17 @@ func (s *Server) WithHooks(h Hooks) {
 
 func (s *Server) runPreRequest(ctx context.Context, req *HookRequest) (context.Context, error) {
 	for _, h := range s.hooks.PreRequest {
+		var err error
+		ctx, err = h(ctx, req)
+		if err != nil {
+			return ctx, err
+		}
+	}
+	return ctx, nil
+}
+
+func (s *Server) runPreAudio(ctx context.Context, req *AudioHookRequest) (context.Context, error) {
+	for _, h := range s.hooks.PreAudio {
 		var err error
 		ctx, err = h(ctx, req)
 		if err != nil {

@@ -16,14 +16,18 @@ import (
 func ParseOpenAIMessages(msgs []OpenAIMessage) ([]chat.Message, error) {
 	result := make([]chat.Message, 0, len(msgs))
 	for _, m := range msgs {
-		content, imageParts, err := extractOpenAIContent(m.Content)
+		content, imageParts, audioParts, err := extractOpenAIContent(m.Content)
 		if err != nil {
 			return nil, fmt.Errorf("message %q: %w", m.Role, err)
+		}
+		if len(audioParts) > 0 && m.Role != "user" {
+			return nil, fmt.Errorf("message %q: input_audio is only accepted in user messages", m.Role)
 		}
 		switch m.Role {
 		case "user":
 			msg := chat.NewUserMessage(content)
 			msg.ImageParts = imageParts
+			msg.AudioParts = audioParts
 			result = append(result, msg)
 		case "assistant":
 			result = append(result, chat.NewAssistantMessage(content))
@@ -51,15 +55,15 @@ func ParseOpenAITools(tools []OpenAITool) []llm.Tool {
 
 // extractOpenAIContent extracts text and image parts from an OpenAI message content
 // field, which can be either a JSON string or an array of content parts.
-// Returns (text, imageParts, error).
-func extractOpenAIContent(raw json.RawMessage) (string, []chat.ImagePart, error) {
+// Returns (text, imageParts, audioParts, error).
+func extractOpenAIContent(raw json.RawMessage) (string, []chat.ImagePart, []chat.AudioPart, error) {
 	if len(raw) == 0 {
-		return "", nil, nil
+		return "", nil, nil, nil
 	}
 	// Try plain string first
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return s, nil, nil
+		return s, nil, nil, nil
 	}
 	// Try array of content parts
 	var parts []struct {
@@ -69,12 +73,17 @@ func extractOpenAIContent(raw json.RawMessage) (string, []chat.ImagePart, error)
 			URL    string `json:"url"`
 			Detail string `json:"detail,omitempty"`
 		} `json:"image_url,omitempty"`
+		InputAudio *struct {
+			Data   string `json:"data"`
+			Format string `json:"format"`
+		} `json:"input_audio,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &parts); err != nil {
-		return "", nil, fmt.Errorf("cannot parse message content: %w", err)
+		return "", nil, nil, fmt.Errorf("cannot parse message content: %w", err)
 	}
 	var sb strings.Builder
 	var imageParts []chat.ImagePart
+	var audioParts []chat.AudioPart
 	for _, p := range parts {
 		switch p.Type {
 		case "text":
@@ -86,11 +95,20 @@ func extractOpenAIContent(raw json.RawMessage) (string, []chat.ImagePart, error)
 					Detail: p.ImageURL.Detail,
 				})
 			}
-		case "input_audio", "file":
-			return "", nil, fmt.Errorf("content part type %q is not yet supported by this proxy", p.Type)
+		case "input_audio":
+			if p.InputAudio == nil || p.InputAudio.Data == "" {
+				return "", nil, nil, fmt.Errorf("input_audio part has no data")
+			}
+			format := strings.ToLower(strings.TrimSpace(p.InputAudio.Format))
+			if format == "" {
+				return "", nil, nil, fmt.Errorf("input_audio part has no format")
+			}
+			audioParts = append(audioParts, chat.AudioPart{Data: p.InputAudio.Data, Format: format})
+		case "file":
+			return "", nil, nil, fmt.Errorf("content part type %q is not yet supported by this proxy", p.Type)
 		}
 	}
-	return sb.String(), imageParts, nil
+	return sb.String(), imageParts, audioParts, nil
 }
 
 // ─── Anthropic → internal ──────────────────────────────────────────────────
@@ -497,4 +515,14 @@ func sseData(v interface{}) []byte {
 func anthropicSSE(eventType string, v interface{}) []byte {
 	b, _ := json.Marshal(v)
 	return fmt.Appendf(nil, "event: %s\ndata: %s\n\n", eventType, b)
+}
+
+// hasAudio reports whether any message carries input_audio parts.
+func hasAudio(messages []chat.Message) bool {
+	for _, m := range messages {
+		if len(m.AudioParts) > 0 {
+			return true
+		}
+	}
+	return false
 }

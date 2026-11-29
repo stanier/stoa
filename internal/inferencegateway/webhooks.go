@@ -53,6 +53,7 @@ type WebhookConfig struct {
 type WebhookPreRequest struct {
 	RequestID string           `json:"request_id"`
 	Model     string           `json:"model"`
+	Task      string           `json:"task,omitempty"` // "" for chat, "speech" for text to be spoken
 	Messages  []WebhookMessage `json:"messages"`
 }
 
@@ -74,6 +75,7 @@ type WebhookPreResponse struct {
 type WebhookTransformRequest struct {
 	RequestID string `json:"request_id"`
 	Model     string `json:"model"`
+	Task      string `json:"task,omitempty"` // "" for chat, "transcription" for a transcript
 	Content   string `json:"content"`
 }
 
@@ -110,6 +112,7 @@ func WebhookHooks(cfg WebhookConfig) (Hooks, error) {
 			payload := WebhookPreRequest{
 				RequestID: req.RequestID,
 				Model:     req.Model,
+				Task:      req.Task,
 				Messages:  make([]WebhookMessage, len(req.Messages)),
 			}
 			for i, m := range req.Messages {
@@ -140,6 +143,7 @@ func WebhookHooks(cfg WebhookConfig) (Hooks, error) {
 			payload := WebhookTransformRequest{
 				RequestID: resp.RequestID,
 				Model:     resp.Model,
+				Task:      resp.Task,
 				Content:   resp.Content,
 			}
 

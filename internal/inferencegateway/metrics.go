@@ -11,6 +11,9 @@ type gwMetrics struct {
 	outputTokens       *prometheus.CounterVec
 	upstreamTotal      *prometheus.CounterVec
 	upstreamDuration   *prometheus.HistogramVec
+	audioRequests      *prometheus.CounterVec
+	audioSeconds       *prometheus.CounterVec
+	speechCharacters   *prometheus.CounterVec
 }
 
 func newGWMetrics(reg prometheus.Registerer) *gwMetrics {
@@ -45,6 +48,24 @@ func newGWMetrics(reg prometheus.Registerer) *gwMetrics {
 			Help:      "Time from first upstream request to stream close, by upstream.",
 			Buckets:   []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120},
 		}, []string{"upstream"}),
+
+		audioRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "infgw",
+			Name:      "audio_requests_total",
+			Help:      "Total speech requests, by task (transcription, speech, voices), model and outcome.",
+		}, []string{"task", "model", "status"}),
+
+		audioSeconds: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "infgw",
+			Name:      "audio_seconds_total",
+			Help:      "Seconds of audio processed, by model and direction (in = transcribed, out = synthesized). Counted only when the duration is known.",
+		}, []string{"model", "direction"}),
+
+		speechCharacters: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "infgw",
+			Name:      "speech_characters_total",
+			Help:      "Characters of text sent for speech synthesis, by model.",
+		}, []string{"model"}),
 	}
 	reg.MustRegister(
 		m.completionsTotal,
@@ -52,6 +73,9 @@ func newGWMetrics(reg prometheus.Registerer) *gwMetrics {
 		m.outputTokens,
 		m.upstreamTotal,
 		m.upstreamDuration,
+		m.audioRequests,
+		m.audioSeconds,
+		m.speechCharacters,
 	)
 	return m
 }

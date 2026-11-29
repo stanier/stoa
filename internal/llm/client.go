@@ -18,6 +18,10 @@ type ModelInfo struct {
 	Thinking          bool // extended reasoning / thinking
 	PDFInput          bool
 	StructuredOutputs bool
+	// InputModalities / OutputModalities are what the upstream reports
+	// ("text", "image", "audio", ...), nil when it reports nothing.
+	InputModalities  []string
+	OutputModalities []string
 }
 
 // Client is the interface for LLM providers

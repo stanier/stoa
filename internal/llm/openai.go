@@ -87,6 +87,7 @@ func piiMetadataFromChunk(rawJSON string) (input, output []presidio.Anonymizatio
 type OpenAIClient struct {
 	client          openai.Client
 	pc              *config.LLMProviderConfig
+	httpClient      *http.Client    // nil = http.DefaultClient; used by the raw audio calls
 	thinkingBuffer  strings.Builder // Accumulates thinking content
 	inThinkingBlock bool            // Tracks if we're inside a thinking block
 }
@@ -114,6 +115,7 @@ func newOpenAIClientWithHTTP(pc *config.LLMProviderConfig, httpClient *http.Clie
 	return &OpenAIClient{
 		client:          client,
 		pc:              pc,
+		httpClient:      httpClient,
 		inThinkingBlock: false,
 	}, nil
 }
@@ -121,11 +123,11 @@ func newOpenAIClientWithHTTP(pc *config.LLMProviderConfig, httpClient *http.Clie
 // openAIUserMessage builds an OpenAI user message param, including image parts
 // when the message carries vision content.
 func openAIUserMessage(msg chat.Message) openai.ChatCompletionMessageParamUnion {
-	if len(msg.ImageParts) == 0 {
+	if len(msg.ImageParts) == 0 && len(msg.AudioParts) == 0 {
 		return openai.UserMessage(msg.Content)
 	}
-	// Build a multipart content array: images first (preserving order: text at end).
-	parts := make([]openai.ChatCompletionContentPartUnionParam, 0, len(msg.ImageParts)+1)
+	// Build a multipart content array: images, then audio, then text at the end.
+	parts := make([]openai.ChatCompletionContentPartUnionParam, 0, len(msg.ImageParts)+len(msg.AudioParts)+1)
 	for _, ip := range msg.ImageParts {
 		imgParam := openai.ChatCompletionContentPartImageParam{
 			Type: "image_url",
@@ -137,6 +139,12 @@ func openAIUserMessage(msg chat.Message) openai.ChatCompletionMessageParamUnion 
 		parts = append(parts, openai.ChatCompletionContentPartUnionParam{
 			OfImageURL: &imgParam,
 		})
+	}
+	for _, ap := range msg.AudioParts {
+		parts = append(parts, openai.InputAudioContentPart(openai.ChatCompletionContentPartInputAudioInputAudioParam{
+			Data:   ap.Data,
+			Format: ap.Format,
+		}))
 	}
 	if msg.Content != "" {
 		textParam := openai.ChatCompletionContentPartTextParam{
@@ -679,7 +687,10 @@ func (c *OpenAIClient) ListModels(ctx context.Context) ([]string, error) {
 }
 
 // ListModelInfo returns models from the OpenAI-compatible endpoint.
-// The OpenAI /v1/models API does not expose capability flags, so only IDs are populated.
+// OpenAI's own /v1/models exposes no capability flags, so usually only IDs
+// are populated. llama.cpp, OpenRouter and stoa's gateway add an
+// "architecture" object with input/output modalities, which is read when
+// present.
 func (c *OpenAIClient) ListModelInfo(ctx context.Context) ([]ModelInfo, error) {
 	page, err := c.client.Models.List(ctx)
 	if err != nil {
@@ -687,7 +698,28 @@ func (c *OpenAIClient) ListModelInfo(ctx context.Context) ([]ModelInfo, error) {
 	}
 	infos := make([]ModelInfo, 0, len(page.Data))
 	for _, m := range page.Data {
-		infos = append(infos, ModelInfo{ID: m.ID})
+		info := ModelInfo{ID: m.ID}
+		info.InputModalities, info.OutputModalities = modalitiesFromModelJSON(m.RawJSON())
+		infos = append(infos, info)
 	}
 	return infos, nil
+}
+
+// modalitiesFromModelJSON reads architecture.input_modalities and
+// architecture.output_modalities from one /v1/models entry (the shape used
+// by llama.cpp, OpenRouter and stoa's inference gateway).
+func modalitiesFromModelJSON(raw string) (in, out []string) {
+	if raw == "" || !strings.Contains(raw, "modalities") {
+		return nil, nil
+	}
+	var m struct {
+		Architecture struct {
+			InputModalities  []string `json:"input_modalities"`
+			OutputModalities []string `json:"output_modalities"`
+		} `json:"architecture"`
+	}
+	if json.Unmarshal([]byte(raw), &m) != nil {
+		return nil, nil
+	}
+	return m.Architecture.InputModalities, m.Architecture.OutputModalities
 }

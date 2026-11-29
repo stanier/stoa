@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -28,6 +29,70 @@ type UpstreamConfig struct {
 	DefaultMaxTokens int    `yaml:"default_max_tokens"` // used when request max_tokens is absent
 	TLSSkipVerify    bool   `yaml:"tls_skip_verify"`    // skip TLS certificate verification (for self-signed certs)
 	StaticModelsOnly bool   `yaml:"static_models_only"` // when true, skip ListModels — only explicitly configured routes are exposed
+	// Audio holds speech settings and backend quirks. Only the openai dialect
+	// serves audio; anthropic and gemini upstreams are never picked for it.
+	Audio AudioConfig `yaml:"audio"`
+}
+
+// AudioConfig describes what an upstream's speech endpoints can do, so the
+// gateway can fill the gaps and every caller sees OpenAI's behaviour. The
+// zero value suits OpenAI itself; llama.cpp typically wants
+//
+//	audio:
+//	  speech_formats: [wav, pcm]
+//	  native_sample_rate: 24000
+//	  voices: [default]
+type AudioConfig struct {
+	// Disabled keeps all audio traffic away from this upstream.
+	Disabled bool `yaml:"disabled"`
+	// SpeechFormats lists the response_format values the upstream can
+	// produce for /audio/speech. Empty means any. The gateway converts
+	// between wav and pcm itself; other formats outside the list are refused.
+	SpeechFormats []string `yaml:"speech_formats"`
+	// SpeechSSE is true when the upstream serves stream_format "sse" itself.
+	// When false (the default) the gateway asks for raw audio and wraps it
+	// as speech.audio.delta / speech.audio.done events.
+	SpeechSSE bool `yaml:"speech_sse"`
+	// TranscriptionStream is true when the upstream streams transcriptions
+	// (stream=true). When false the gateway transcribes in one call and
+	// emits the text as a single delta followed by done.
+	TranscriptionStream bool `yaml:"transcription_stream"`
+	// NativeSampleRate is the PCM sample rate of the upstream's speech
+	// output (llama.cpp speaks at the model's own rate). Needed to wrap pcm
+	// as wav and to count seconds of pcm output.
+	NativeSampleRate int `yaml:"native_sample_rate"`
+	// Voices is a static voice list, used when the upstream has no voice
+	// listing endpoint (e.g. llama.cpp).
+	Voices []string `yaml:"voices"`
+	// VoiceAliases maps requested voice names to upstream ones, e.g.
+	// {alloy: default}, so OpenAI clients work against local voices.
+	VoiceAliases map[string]string `yaml:"voice_aliases"`
+	// DefaultVoice is sent when a request names no voice.
+	DefaultVoice string `yaml:"default_voice"`
+}
+
+// speechFormatSupported reports whether the upstream can produce format.
+func (a AudioConfig) speechFormatSupported(format string) bool {
+	if len(a.SpeechFormats) == 0 {
+		return true
+	}
+	for _, f := range a.SpeechFormats {
+		if strings.EqualFold(f, format) {
+			return true
+		}
+	}
+	return false
+}
+
+// mapVoice applies VoiceAliases and DefaultVoice.
+func (a AudioConfig) mapVoice(voice string) string {
+	if voice == "" {
+		return a.DefaultVoice
+	}
+	if v, ok := a.VoiceAliases[voice]; ok {
+		return v
+	}
+	return voice
 }
 
 // buildHTTPClient returns an *http.Client appropriate for this upstream.
@@ -68,6 +133,36 @@ type RouteConfig struct {
 	StripImages  bool     `yaml:"strip_images"`  // drop image parts before forwarding (for text-only models)
 	StripTools   bool     `yaml:"strip_tools"`   // drop tool definitions before forwarding (for models that reject tool use)
 	Capabilities []string `yaml:"capabilities"`  // explicit capability list; derived from strip flags when absent
+	// InputModalities / OutputModalities / Tasks override what the upstream
+	// reports about the model (see llm.ModelCapabilities). Tasks are derived
+	// from the modalities when absent.
+	InputModalities  []string `yaml:"input_modalities"`
+	OutputModalities []string `yaml:"output_modalities"`
+	Tasks            []string `yaml:"tasks"`
+	// TaskUpstreams sends one task for this model to a different upstream,
+	// e.g. {transcription: speaches} while chat and speech stay on llama.cpp.
+	TaskUpstreams map[string]string `yaml:"task_upstreams"`
+}
+
+// ModelCapabilities returns the route's explicit capability record, or an
+// empty record when the route declares no modalities or tasks.
+func (r RouteConfig) ModelCapabilities() llm.ModelCapabilities {
+	in := llm.NormalizeVocab(r.InputModalities)
+	out := llm.NormalizeVocab(r.OutputModalities)
+	tasks := llm.NormalizeVocab(r.Tasks)
+	if len(in) == 0 && len(out) == 0 && len(tasks) == 0 {
+		return llm.ModelCapabilities{}
+	}
+	if len(tasks) == 0 {
+		toolUse := false
+		for _, c := range r.EffectiveCapabilities() {
+			if c == "tool_use" {
+				toolUse = true
+			}
+		}
+		tasks = llm.DeriveTasks(in, out, toolUse)
+	}
+	return llm.ModelCapabilities{InputModalities: in, OutputModalities: out, Tasks: tasks}
 }
 
 // EffectiveCapabilities returns the model's capabilities for this route.
@@ -120,6 +215,29 @@ func NewUpstream(cfg UpstreamConfig) (*Upstream, error) {
 
 // Name returns the upstream's configured name.
 func (u *Upstream) Name() string { return u.cfg.Name }
+
+// Supports reports whether this upstream can serve a speech task. Only
+// clients that implement the matching optional llm interface qualify, and
+// audio.disabled removes the upstream from all audio traffic.
+func (u *Upstream) Supports(task string) bool {
+	if u.cfg.Audio.Disabled {
+		return task != llm.TaskTranscription && task != llm.TaskSpeech && task != taskChatAudio
+	}
+	switch task {
+	case llm.TaskTranscription:
+		_, ok := u.client.(llm.Transcriber)
+		return ok
+	case llm.TaskSpeech:
+		_, ok := u.client.(llm.Synthesizer)
+		return ok
+	case taskChatAudio:
+		return u.cfg.Dialect == "openai"
+	}
+	return true
+}
+
+// taskChatAudio is chat completions carrying input_audio parts.
+const taskChatAudio = "chat_audio"
 
 // Stream calls the upstream and returns a StreamChunk channel plus an
 // UpstreamHeaders sink. The sink is populated (asynchronously, before the
@@ -266,6 +384,16 @@ func (r *Router) RouteFor(model string) (RouteConfig, bool) {
 	return RouteConfig{}, false
 }
 
+// upstreamNames returns the registered upstream names, sorted.
+func (r *Router) upstreamNames() []string {
+	names := make([]string, 0, len(r.upstreams))
+	for name := range r.upstreams {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // IndexModels records model → upstreamName mappings discovered via ListModels.
 // Existing explicit route entries are not overwritten at resolution time.
 func (r *Router) IndexModels(upstreamName string, models []string) {
@@ -274,6 +402,43 @@ func (r *Router) IndexModels(upstreamName string, models []string) {
 	for _, m := range models {
 		r.modelIndex[m] = upstreamName
 	}
+}
+
+// ResolveTask returns the upstream for one task of a model: the route's
+// task_upstreams entry when present, otherwise the usual resolution.
+func (r *Router) ResolveTask(model, task string) *Upstream {
+	if route, ok := r.RouteFor(model); ok {
+		if name := route.TaskUpstreams[task]; name != "" {
+			if up, ok := r.upstreams[name]; ok {
+				logging.Infof("infgw: route model=%q task=%q → upstream=%q (task route)", model, task, name)
+				return up
+			}
+			logging.Warnf("infgw: task route %q for model %q names unknown upstream %q", task, model, name)
+		}
+	}
+	return r.Resolve(model)
+}
+
+// ResolveTaskChain is ResolveChain for one task: the task's primary upstream,
+// then the fallback chain, keeping only upstreams that support the task.
+func (r *Router) ResolveTaskChain(model, task string, fallbackChain []string) []*Upstream {
+	primary := r.ResolveTask(model, task)
+	seen := map[string]bool{}
+	var chain []*Upstream
+	add := func(up *Upstream) {
+		if up == nil || seen[up.cfg.Name] {
+			return
+		}
+		seen[up.cfg.Name] = true
+		if up.Supports(task) {
+			chain = append(chain, up)
+		}
+	}
+	add(primary)
+	for _, name := range fallbackChain {
+		add(r.upstreams[name])
+	}
+	return chain
 }
 
 // ResolveChain returns the primary upstream for model followed by any additional
