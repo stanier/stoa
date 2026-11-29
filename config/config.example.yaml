@@ -56,6 +56,17 @@ llm:
     #   api_key_env: ARCEE_API_KEY  # read from podman secret arcee_api_key via _FILE
     #   api_url_env: ARCEE_API_URL  # set ARCEE_API_URL=https://api.arcee.ai/v2 in .env
 
+# Speech in sessions — see docs/SPEECH.md. Audio attachments are transcribed and
+# only the transcript is kept; the web app's dictation and read-aloud use the same
+# models. provider must be an OpenAI-compatible entry above (normally one pointing
+# at the inference gateway's /v1); each call uses the signed-in user's own key.
+# speech:
+#   provider: gateway-openai
+#   transcription_model: whisper-large-v3
+#   speech_model: kokoro
+#   default_voice: af_heart
+#   voices: [af_heart, am_adam]   # used when the upstream cannot list its voices
+
 # titling:
 #   enabled: true
 #   provider: ""   # name from llm.providers; empty = use default

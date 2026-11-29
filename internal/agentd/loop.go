@@ -22,17 +22,23 @@ import (
 func handleMessage(
 	s *Server,
 	sess *Session,
-	content string,
-	imageParts []chat.ImagePart,
+	turn userTurn,
 	sendEvent func(agentproto.Event),
 ) (string, string, int, int, error) {
-	logging.Infof("agentd: processing message (len=%d, session %s)", len(content), sess.id)
+	ctx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)
+	defer cancel()
+
+	// Audio attachments become transcripts here; the audio is not kept.
+	content, transcripts := s.transcribeTurnAudio(ctx, sess, turn)
+	logging.Infof("agentd: processing message (len=%d, images=%d, audio=%d, session %s)",
+		len(content), len(turn.Images), len(turn.Audio), sess.id)
 
 	// Append user message, including any inlined image parts.
 	msg := chat.NewUserMessage(content)
-	if len(imageParts) > 0 {
-		msg.ImageParts = imageParts
+	if len(turn.Images) > 0 {
+		msg.ImageParts = turn.Images
 	}
+	msg.Transcripts = transcripts
 	sess.mu.Lock()
 	sess.messages = append(sess.messages, msg)
 	sess.mu.Unlock()
@@ -41,12 +47,8 @@ func handleMessage(
 	// Fire title generation before the LLM call so the title appears sooner.
 	s.maybeGenerateTitle(sess, sendEvent)
 
-	ctx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)
-	defer cancel()
-
 	return runAgenticLoop(ctx, s, sess, sendEvent)
 }
-
 
 // runAgenticLoop runs the LLM→tool→LLM agentic loop against sess.messages as-is
 // (no message prepend). Used for both normal user turns (via handleMessage) and
@@ -76,6 +78,12 @@ func runAgenticLoop(
 	for iteration := 0; iteration < maxIterations; iteration++ {
 		if iteration > 0 {
 			logging.Debugf("agentd: agentic loop iteration %d/%d (session %s)", iteration+1, maxIterations, sess.id)
+		}
+
+		// Images restored from Postgres carry only a reference; fetch them
+		// (or turn them into a note) before the first call.
+		if iteration == 0 {
+			s.resolveSessionImages(ctx, sess)
 		}
 
 		// Pre-flight budget check on the first iteration only.
@@ -262,14 +270,14 @@ func runAgenticLoop(
 			_ = sess.tracer.LogToolCall(toolUse.Name, toolUse.ID, toolParams)
 
 			// Once the LLM calls list_tools, reveal the full tool set for subsequent iterations.
-		if toolUse.Name == "list_tools" {
-			sess.mu.Lock()
-			sess.toolsRevealed = true
-			sess.mu.Unlock()
-		}
+			if toolUse.Name == "list_tools" {
+				sess.mu.Lock()
+				sess.toolsRevealed = true
+				sess.mu.Unlock()
+			}
 
-		s.runPreTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolUse.Parameters)
-		toolResult, shouldContinue, fatalErr := executeToolCall(ctx, s, sess, toolUse, iteration)
+			s.runPreTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolUse.Parameters)
+			toolResult, shouldContinue, fatalErr := executeToolCall(ctx, s, sess, toolUse, iteration)
 			s.runPostTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolResult, fatalErr)
 			if fatalErr != nil {
 				return finalResponse, finalThinkingB.String(), lastInputTokens, totalOutputTokens, fatalErr

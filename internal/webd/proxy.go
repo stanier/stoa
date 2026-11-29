@@ -218,6 +218,23 @@ func (s *Server) processAttachments(ctx context.Context, frame []byte) []byte {
 
 	for _, ref := range payload.Attachments {
 		isImage := strings.HasPrefix(ref.MimeType, "image/")
+		if isAudioAttachment(ref) {
+			// Audio goes to agentd for transcription, and only the transcript
+			// is kept: the upload is deleted as soon as it has been read.
+			data, err := s.fetchAttachmentBytes(ctx, ref)
+			if err != nil {
+				logging.Warnf("webd: audio attachment %q: %v", ref.Name, err)
+				textNotes = append(textNotes, fmt.Sprintf("- %s (an audio file that could not be read)", ref.Name))
+				continue
+			}
+			s.deleteAttachment(ctx, ref)
+			payload.Audio = append(payload.Audio, agentproto.AudioAttachment{
+				Name:     ref.Name,
+				MimeType: ref.MimeType,
+				Data:     base64.StdEncoding.EncodeToString(data),
+			})
+			continue
+		}
 		if isImage && s.cfg.AutoEmbedAttachments {
 			data, err := s.fetchAttachmentBytes(ctx, ref)
 			if err != nil {
@@ -227,7 +244,10 @@ func (s *Server) processAttachments(ctx context.Context, frame []byte) []byte {
 			}
 			encoded := base64.StdEncoding.EncodeToString(data)
 			payload.ImageParts = append(payload.ImageParts, agentproto.ImagePart{
-				URL: fmt.Sprintf("data:%s;base64,%s", ref.MimeType, encoded),
+				URL:          fmt.Sprintf("data:%s;base64,%s", ref.MimeType, encoded),
+				AttachmentID: ref.AttachmentID,
+				Name:         ref.Name,
+				MimeType:     ref.MimeType,
 			})
 		} else {
 			textNotes = append(textNotes, attachmentTextNote(ref))

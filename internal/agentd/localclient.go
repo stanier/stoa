@@ -637,13 +637,12 @@ func (l *localConn) serve() {
 			}
 			switch msg.Type {
 			case agentproto.MessageTypeSendMessage:
-				if msg.SendMessage == nil || (msg.SendMessage.Content == "" && len(msg.SendMessage.ImageParts) == 0) {
+				if msg.SendMessage == nil {
 					continue
 				}
-				content := msg.SendMessage.Content
-				imageParts := make([]chat.ImagePart, len(msg.SendMessage.ImageParts))
-				for i, ip := range msg.SendMessage.ImageParts {
-					imageParts[i] = chat.ImagePart{URL: ip.URL, Detail: ip.Detail}
+				turn := userTurnFromPayload(msg.SendMessage)
+				if turn.empty() {
+					continue
 				}
 
 				select {
@@ -672,7 +671,7 @@ func (l *localConn) serve() {
 						}
 					}()
 					logging.Infof("agentd: local: handling message (session %s)", l.sess.id)
-					finalContent, finalThinking, inputTokens, outputTokens, err := handleMessage(l.srv, l.sess, content, imageParts, sendEvent)
+					finalContent, finalThinking, inputTokens, outputTokens, err := handleMessage(l.srv, l.sess, turn, sendEvent)
 					l.sess.mu.Lock()
 					l.sess.totalOutputTokens += outputTokens
 					l.sess.mu.Unlock()
