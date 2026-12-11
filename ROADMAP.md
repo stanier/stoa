@@ -32,16 +32,12 @@ are done. Also done:
 - **One running turn per session**, shared by every WebSocket and the local
   client, so two tabs can't run two agent loops on one history. A dead
   WebSocket writer stops after the first failed send instead of logging per chunk.
-- **Idle sessions leave memory.** With Postgres, a session unused for
-  `agentd.idle_session_ttl` (default 1h) is saved and dropped, and loaded again
-  on next use.
-
-### Every session is loaded at start-up
-**File:** `internal/agentd/server.go` (`loadSessionsFromDB`)
-
-Start-up still reads every session and all of its messages into memory; the
-idle sweep then drops them after the TTL. Loading lazily needs a DB-backed
-session list for `LocalClient.ListSessions`, which only reads memory today.
+- **Idle sessions leave memory.** With Postgres, start-up no longer loads every
+  session and its messages; sessions load on first use, the session list reads
+  Postgres (message counts included), and a session unused for
+  `agentd.idle_session_ttl` (default 1h) is saved and dropped again.
+- **Old tool results are cleared** from what the model is sent once they pass
+  200 KB (`agentd.tool_result_clearing`), keeping the stored history whole.
 
 ### ACP turns don't share the session turn lock
 **File:** `internal/agentd/handlers_acp.go`

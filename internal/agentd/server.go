@@ -321,7 +321,11 @@ func NewServer(cfg *config.Config) (*Server, error) {
 // otherwise from the filesystem session directory.
 func (s *Server) loadPersistedSessions() {
 	if s.agentDB != nil {
-		s.loadSessionsFromDB()
+		// Sessions load from Postgres on first use (acquireSession), and the
+		// session list reads Postgres, so nothing needs to be in memory up
+		// front. Loading every session and all its messages here made
+		// start-up time and memory grow with the whole history.
+		logging.Infof("agentd: sessions load from Postgres on first use")
 		return
 	}
 	if s.cfg.Agentd.SessionDir == "" {
@@ -398,6 +402,8 @@ func (s *Server) ApikeydClient() *apikeydclient.Client { return s.apikeydClient 
 func (s *Server) AgentDB() *agentdb.DB { return s.agentDB }
 
 // loadSessionsFromDB restores all sessions and their messages from Postgres.
+// Start-up no longer calls it (sessions load on first use); tests use it to
+// check a full restore.
 func (s *Server) loadSessionsFromDB() {
 	dbSessions, err := s.agentDB.ListSessions(context.Background(), "")
 	if err != nil {

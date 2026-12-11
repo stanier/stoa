@@ -63,8 +63,16 @@ func (c *LocalClient) CreateSession(ctx context.Context, cfg agentproto.SessionC
 	return sessionID, nil
 }
 
-// ListSessions returns the in-memory session list.
+// ListSessions returns the session list: from Postgres when configured, so
+// sessions that aren't loaded yet are listed too, otherwise from memory.
 func (c *LocalClient) ListSessions(ctx context.Context) ([]agentproto.SessionInfo, error) {
+	if c.srv.agentDB != nil {
+		infos, err := c.srv.dbSessionInfos(ctx, "", "")
+		if err == nil {
+			return infos, nil
+		}
+		logging.Warnf("agentd: local: db: list sessions: %v", err)
+	}
 	c.srv.mu.RLock()
 	sessions := make([]*Session, 0, len(c.srv.sessions))
 	for _, sess := range c.srv.sessions {
