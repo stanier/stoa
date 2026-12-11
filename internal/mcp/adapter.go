@@ -13,6 +13,11 @@ type MCPToolAdapter struct {
 	client      *Client
 	serverName  string
 	description ToolDescription
+
+	// current, when set, returns the server's live client. The manager sets it
+	// so that tools keep working after a reconnect replaces the client; nil
+	// from it means the server is reconnecting.
+	current func() *Client
 }
 
 // NewMCPToolAdapter creates a new MCP tool adapter
@@ -65,8 +70,19 @@ func (a *MCPToolAdapter) Execute(ctx context.Context, params json.RawMessage) (s
 		}, nil
 	}
 
+	client := a.client
+	if a.current != nil {
+		client = a.current()
+	}
+	if client == nil {
+		return skills.ToolResult{
+			Success: false,
+			Error:   fmt.Sprintf("MCP server %q is not connected (reconnecting); try again shortly", a.serverName),
+		}, nil
+	}
+
 	// Call MCP tool
-	result, err := a.client.CallTool(ctx, CallToolParams{
+	result, err := client.CallTool(ctx, CallToolParams{
 		Name:      a.description.Name,
 		Arguments: args,
 	})
