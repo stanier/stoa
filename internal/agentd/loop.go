@@ -3,6 +3,7 @@ package agentd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -71,6 +72,9 @@ func runAgenticLoop(
 	var (
 		lastInputTokens   int
 		totalOutputTokens int
+		// emptyReplies counts replies with no text and no tool call. The
+		// first is asked again; a second ends the turn with errEmptyReply.
+		emptyReplies int
 	)
 
 	for iteration := 0; iteration < maxIterations; iteration++ {
@@ -298,8 +302,13 @@ func runAgenticLoop(
 			break
 		}
 
-		// Empty response without tool calls.
-		logging.Warnf("agentd: empty LLM response at iteration %d (session %s)", iteration+1, sess.id)
+		// Empty response without tool calls. Ask once more with the same
+		// history; an empty reply is often a one-off.
+		emptyReplies++
+		logging.Warnf("agentd: empty LLM response at iteration %d (session %s, %d in this turn)", iteration+1, sess.id, emptyReplies)
+		if emptyReplies < maxEmptyReplies && iteration+1 < maxIterations {
+			continue
+		}
 		break
 	}
 
@@ -328,8 +337,20 @@ func runAgenticLoop(
 	// Persist session state after each turn (and after any auto-compaction).
 	s.persistSession(sess)
 
+	// A turn that ends with nothing to show says so, instead of ending as if
+	// the model had answered.
+	if finalResponse == "" && emptyReplies > 0 && ctx.Err() == nil {
+		return "", finalThinking, lastInputTokens, totalOutputTokens, errEmptyReply
+	}
 	return finalResponse, finalThinking, lastInputTokens, totalOutputTokens, nil
 }
+
+// maxEmptyReplies is how many empty model replies a turn takes before it
+// gives up.
+const maxEmptyReplies = 2
+
+// errEmptyReply ends a turn whose model replies had no text and no tool call.
+var errEmptyReply = errors.New("the model returned an empty reply twice; send your message again or rephrase it")
 
 // effectiveProvider returns the provider name to use for metric labels.
 // Prefers the per-session override, falls back to the config default.
