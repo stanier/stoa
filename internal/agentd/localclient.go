@@ -498,7 +498,8 @@ func (l *localConn) serve() {
 					return
 				}
 				go func(r subAgentResult) {
-					defer func() { <-agentSem }()
+					release := releaseOnce(agentSem)
+					defer release()
 					defer func() {
 						if r := recover(); r != nil {
 							logging.Errorf("agentd: local: panic in sub-agent result handler: %v", r)
@@ -524,12 +525,13 @@ func (l *localConn) serve() {
 					l.sess.mu.Lock()
 					l.sess.totalOutputTokens += outputTokens
 					l.sess.mu.Unlock()
-					if err != nil {
+					if err = turnError(l.sess, err); err != nil {
 						sendEvent(agentproto.Event{
 							Type:  agentproto.EventTypeError,
 							Error: &agentproto.ErrorEvent{Message: err.Error()},
 						})
 					}
+					release() // before "done", so the next message is not refused
 					sendEvent(agentproto.Event{
 						Type: agentproto.EventTypeDone,
 						Done: &agentproto.DoneEvent{
@@ -647,7 +649,8 @@ func (l *localConn) serve() {
 		}
 
 		go func() {
-			defer func() { <-agentSem }()
+			release := releaseOnce(agentSem)
+			defer release()
 			defer func() {
 				if r := recover(); r != nil {
 					logging.Errorf("agentd: local: panic in message handler: %v", r)
@@ -665,13 +668,14 @@ func (l *localConn) serve() {
 			l.sess.mu.Lock()
 			l.sess.totalOutputTokens += outputTokens
 			l.sess.mu.Unlock()
-			if err != nil {
+			if err = turnError(l.sess, err); err != nil {
 				logging.Errorf("agentd: local: turn error (session %s): %v", l.sess.id, err)
 				sendEvent(agentproto.Event{
 					Type:  agentproto.EventTypeError,
 					Error: &agentproto.ErrorEvent{Message: err.Error()},
 				})
 			}
+			release() // before "done", so the next message is not refused
 			sendEvent(agentproto.Event{
 				Type: agentproto.EventTypeDone,
 				Done: &agentproto.DoneEvent{
@@ -715,6 +719,10 @@ func (l *localConn) serve() {
 					logging.Infof("agentd: local: continuing turn (session %s)", l.sess.id)
 					return continueTurn(l.srv, l.sess, sendEvent)
 				})
+
+			case agentproto.MessageTypeCancel:
+				// Stop the running turn; runTurn reports the cancel.
+				cancelTurn(l.sess)
 
 			case agentproto.MessageTypePermResponse:
 				if msg.PermResponse == nil {

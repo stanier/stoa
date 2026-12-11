@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/bubbles/textarea"
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/stanier/stoa/internal/agentproto"
 	"github.com/stanier/stoa/internal/chat"
@@ -99,5 +100,34 @@ func TestStepBudget_NoticeAndContinue(t *testing.T) {
 	cmd()
 	if len(conn.sent) != 1 || conn.sent[0].Type != agentproto.MessageTypeContinue {
 		t.Fatalf("sent %+v, want one continue", conn.sent)
+	}
+}
+
+// Ctrl+C while agentd is working sends cancel; a second press still quits.
+func TestCtrlC_CancelsRunningTurn(t *testing.T) {
+	conn := &fakeConn{events: make(chan agentproto.Event, 1)}
+	m := Model{conn: conn, textarea: textarea.New(), isStreaming: true}
+
+	m, cmd := handleKeyCtrlC(m)
+	if !m.ctrlCPending || cmd == nil {
+		t.Fatalf("first Ctrl+C: pending=%v cmd=%v", m.ctrlCPending, cmd != nil)
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("first Ctrl+C returned %T, want a batch", cmd())
+	}
+	if len(batch) != 2 || batch[0] == nil {
+		t.Fatalf("batch = %d commands", len(batch))
+	}
+	batch[0]() // the cancel; batch[1] is the quit timer
+	if len(conn.sent) != 1 || conn.sent[0].Type != agentproto.MessageTypeCancel {
+		t.Fatalf("sent %+v, want one cancel", conn.sent)
+	}
+
+	// Without a running turn, Ctrl+C sends nothing.
+	idle := Model{conn: &fakeConn{}, textarea: textarea.New()}
+	idle, _ = handleKeyCtrlC(idle)
+	if got := idle.conn.(*fakeConn).sent; len(got) != 0 {
+		t.Errorf("idle Ctrl+C sent %+v", got)
 	}
 }

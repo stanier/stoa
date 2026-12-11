@@ -136,6 +136,13 @@ type Session struct {
 	// next LLM call carries a hand-off note.
 	compactedSinceCall bool
 
+	// Turn cancel (see cancel.go). turnCancels holds the cancel func of each
+	// agentic loop running on this session; cancelRequested is set when a
+	// client cancelled the current turn.
+	turnCancels     map[int]context.CancelFunc
+	nextTurnID      int
+	cancelRequested bool
+
 	mu sync.Mutex
 }
 

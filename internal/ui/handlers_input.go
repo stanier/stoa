@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stanier/stoa/internal/agentproto"
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/logging"
 
@@ -43,9 +44,22 @@ func handleKeyCtrlC(m Model) (Model, tea.Cmd) {
 		return m, m.quit()
 	}
 	m.ctrlCPending = true
-	return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg {
+	reset := tea.Tick(2*time.Second, func(time.Time) tea.Msg {
 		return ctrlCResetMsg{}
 	})
+	// While agentd is working on a turn, the first Ctrl+C also cancels it;
+	// /continue picks it up again. A second press still quits.
+	if m.isStreaming && m.conn != nil {
+		conn := m.conn
+		cancel := func() tea.Msg {
+			if err := conn.Send(agentproto.ClientMessage{Type: agentproto.MessageTypeCancel}); err != nil {
+				return agentDisconnectedMsg{err: err}
+			}
+			return nil
+		}
+		return m, tea.Batch(cancel, reset)
+	}
+	return m, reset
 }
 
 func handleKeyCtrlQ(m Model) (Model, tea.Cmd) {
