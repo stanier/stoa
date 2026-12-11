@@ -5,6 +5,16 @@ AGENTS.md) and add an entry at the end. Newest entry first. Keep each entry
 short: what changed, what was verified and how, what is left or broken, and
 the next step you'd take. Don't paste logs; link the commit, PR or test.
 
+## 2026-12-11 · run every tool call in a response
+
+- agentd now runs all tool calls from one model response, in the order the
+  model gave them (it used to keep only the last), and the OpenAI client
+  emits streamed tool calls in index order instead of map order.
+- Verified by `TestAgentd_TwoToolCallsInOneResponse`, no longer a known bug:
+  both calls run in order and the model's next request holds both results.
+- Left: the standalone TUI agent (`internal/agents/agent.go`) still keeps only
+  the last call.
+
 ## 2026-12-11 · e2e harness, feature list, startup routine
 
 - Added `e2e/`: a scripted OpenAI-compatible fake model (`e2e/fakellm`) and

@@ -157,7 +157,7 @@ func runAgenticLoop(
 			iterContent          strings.Builder
 			iterThinking         strings.Builder
 			iterOutputTokens     int
-			toolUse              *llm.ToolUse
+			toolUses             []*llm.ToolUse
 			inputAnonymizations  []presidio.AnonymizationRecord
 			outputAnonymizations []presidio.AnonymizationRecord
 		)
@@ -189,7 +189,7 @@ func runAgenticLoop(
 				})
 			}
 			if chunk.ToolUse != nil {
-				toolUse = chunk.ToolUse
+				toolUses = append(toolUses, chunk.ToolUse)
 			}
 			if chunk.Done {
 				lastInputTokens = chunk.InputTokens
@@ -234,61 +234,16 @@ func runAgenticLoop(
 		}
 
 		// --- Tool use branch ---
-		if toolUse != nil {
+		// A response can ask for several tool calls; run every one, in the
+		// order the model gave them, before asking the model again.
+		if len(toolUses) > 0 {
 			usedTools = true
-
-			// Pre-flight permission check so we can mark the ToolInvoked event.
-			var requiresPermission bool
-			if s.permsSetup != nil {
-				var preParams map[string]interface{}
-				_ = json.Unmarshal(toolUse.Parameters, &preParams)
-				if dec, err := s.permsSetup.Checker.Check(ctx, toolUse.Name, "", preParams); err == nil && dec.RequiresPrompt {
-					requiresPermission = true
+			for _, toolUse := range toolUses {
+				if err := s.runToolUse(ctx, sess, toolUse, iteration, sendEvent); err != nil {
+					return finalResponse, finalThinkingB.String(), lastInputTokens, totalOutputTokens, err
 				}
 			}
-
-			sendEvent(agentproto.Event{
-				Type: agentproto.EventTypeToolInvoked,
-				ToolInvoked: &agentproto.ToolInvokedEvent{
-					ToolName:           toolUse.Name,
-					ToolUseID:          toolUse.ID,
-					Params:             toolUse.Parameters,
-					RequiresPermission: requiresPermission,
-				},
-			})
-
-			var toolParams map[string]interface{}
-			_ = json.Unmarshal(toolUse.Parameters, &toolParams)
-			_ = sess.tracer.LogToolCall(toolUse.Name, toolUse.ID, toolParams)
-
-			// Once the LLM calls list_tools, reveal the full tool set for subsequent iterations.
-		if toolUse.Name == "list_tools" {
-			sess.mu.Lock()
-			sess.toolsRevealed = true
-			sess.mu.Unlock()
-		}
-
-		s.runPreTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolUse.Parameters)
-		toolResult, shouldContinue, fatalErr := executeToolCall(ctx, s, sess, toolUse, iteration)
-			s.runPostTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolResult, fatalErr)
-			if fatalErr != nil {
-				return finalResponse, finalThinkingB.String(), lastInputTokens, totalOutputTokens, fatalErr
-			}
-			_ = sess.tracer.LogToolResult(toolUse.Name, toolUse.ID, toolResult)
-
-			sendEvent(agentproto.Event{
-				Type: agentproto.EventTypeToolResult,
-				ToolResult: &agentproto.ToolResultEvent{
-					ToolName:  toolUse.Name,
-					ToolUseID: toolUse.ID,
-					Result:    toolResult,
-					IsError:   !shouldContinue,
-				},
-			})
-
-			if shouldContinue {
-				continue
-			}
+			continue
 		}
 
 		// --- Final response branch ---
@@ -377,6 +332,61 @@ func toolAllowedForSession(s *Server, sess *Session, name string) bool {
 		}
 	}
 	return false
+}
+
+// runToolUse announces one tool call to the client, runs it, and reports its
+// result. The result is appended to the session history by executeToolCall.
+// A non-nil error is fatal for the turn.
+func (s *Server) runToolUse(ctx context.Context, sess *Session, toolUse *llm.ToolUse, iteration int, sendEvent func(agentproto.Event)) error {
+	// Pre-flight permission check so we can mark the ToolInvoked event.
+	var requiresPermission bool
+	if s.permsSetup != nil {
+		var preParams map[string]interface{}
+		_ = json.Unmarshal(toolUse.Parameters, &preParams)
+		if dec, err := s.permsSetup.Checker.Check(ctx, toolUse.Name, "", preParams); err == nil && dec.RequiresPrompt {
+			requiresPermission = true
+		}
+	}
+
+	sendEvent(agentproto.Event{
+		Type: agentproto.EventTypeToolInvoked,
+		ToolInvoked: &agentproto.ToolInvokedEvent{
+			ToolName:           toolUse.Name,
+			ToolUseID:          toolUse.ID,
+			Params:             toolUse.Parameters,
+			RequiresPermission: requiresPermission,
+		},
+	})
+
+	var toolParams map[string]interface{}
+	_ = json.Unmarshal(toolUse.Parameters, &toolParams)
+	_ = sess.tracer.LogToolCall(toolUse.Name, toolUse.ID, toolParams)
+
+	// Once the LLM calls list_tools, reveal the full tool set for subsequent iterations.
+	if toolUse.Name == "list_tools" {
+		sess.mu.Lock()
+		sess.toolsRevealed = true
+		sess.mu.Unlock()
+	}
+
+	s.runPreTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolUse.Parameters)
+	toolResult, shouldContinue, fatalErr := executeToolCall(ctx, s, sess, toolUse, iteration)
+	s.runPostTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolResult, fatalErr)
+	if fatalErr != nil {
+		return fatalErr
+	}
+	_ = sess.tracer.LogToolResult(toolUse.Name, toolUse.ID, toolResult)
+
+	sendEvent(agentproto.Event{
+		Type: agentproto.EventTypeToolResult,
+		ToolResult: &agentproto.ToolResultEvent{
+			ToolName:  toolUse.Name,
+			ToolUseID: toolUse.ID,
+			Result:    toolResult,
+			IsError:   !shouldContinue,
+		},
+	})
+	return nil
 }
 
 // executeToolCall runs a single tool and appends the result as a user message.

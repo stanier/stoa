@@ -70,9 +70,9 @@
       "category": "tools",
       "description": "When one model response asks for several tool calls, all of them run.",
       "steps": ["Model returns two tool calls in one response", "Both produce tool_result events", "The model sees both results"],
-      "passes": false,
+      "passes": true,
       "verified_by": ["TestAgentd_TwoToolCallsInOneResponse"],
-      "notes": "Known bug: the loop keeps only the last tool call (loop.go) and the OpenAI client emits calls in map order. The e2e check is skipped as a known bug."
+      "notes": "Calls run one after another in the model's order; each still goes through the permission check. The standalone TUI agent (internal/agents) still keeps only the last call."
     },
     {
       "id": "tools.allowlist",

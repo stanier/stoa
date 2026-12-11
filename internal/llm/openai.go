@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/stanier/stoa/internal/chat"
@@ -626,8 +627,15 @@ func (c *OpenAIClient) StreamMessage(ctx context.Context, messages []chat.Messag
 
 				// Check if streaming is done for this choice
 				if chunk.Choices[0].FinishReason != "" {
-					// Send any accumulated tool calls
-					for _, toolUse := range toolCalls {
+					// Send any accumulated tool calls in the order the model
+					// gave them (map iteration order is random).
+					indexes := make([]int, 0, len(toolCalls))
+					for idx := range toolCalls {
+						indexes = append(indexes, idx)
+					}
+					sort.Ints(indexes)
+					for _, idx := range indexes {
+						toolUse := toolCalls[idx]
 						if toolUse != nil && toolUse.Name != "" {
 							select {
 							case out <- StreamChunk{ToolUse: toolUse, Done: false}:

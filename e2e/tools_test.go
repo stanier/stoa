@@ -200,18 +200,32 @@ func TestAgentd_TwoToolCallsInOneResponse(t *testing.T) {
 	c.send("time in Tokyo and London?")
 	tr := c.untilDone(nil)
 
-	knownBug(t, "agentd runs only the last tool call of a response")
 	res := toolResults(tr)[tool]
 	if len(res) != 2 {
 		t.Fatalf("want both calls to run, got %d tool results: %+v", len(res), res)
 	}
-	offsets := map[string]bool{}
-	for _, r := range res {
-		offsets[clockOffset(t, r.Result)] = true
+	// They run in the order the model gave them.
+	for i, z := range []string{"Asia/Tokyo", "Europe/London"} {
+		checkClock(t, res[i].Result, z)
 	}
-	for _, z := range []string{"Asia/Tokyo", "Europe/London"} {
-		if !offsets[zoneOffset(t, z)] {
-			t.Errorf("no result in %s's offset; results %+v", z, res)
+	// The model's next request carries both results, in that order.
+	if tr.Done.FullContent != "Both clocks read." {
+		t.Errorf("final reply = %q (errors %v)", tr.Done.FullContent, tr.errors())
+	}
+	reqs := llm.Requests()
+	last := reqs[len(reqs)-1]
+	var got []string
+	for _, m := range last.Messages {
+		if strings.HasPrefix(m.Content, "[Tool result for "+tool+"]") {
+			got = append(got, m.Content)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("model saw %d tool results, want 2: %v", len(got), last.Roles())
+	}
+	for i, r := range res {
+		if !strings.Contains(got[i], strings.SplitN(r.Result, "\n", 2)[0]) {
+			t.Errorf("model result %d = %q, want it to hold %q", i, got[i], r.Result)
 		}
 	}
 	requireNoUnmatched(t, llm)
