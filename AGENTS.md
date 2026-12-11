@@ -6,6 +6,33 @@ See `CONTRIBUTING.md` for the full developer guide: build commands, provider con
 
 ---
 
+## Startup routine for coding sessions
+
+Long tasks on stoa span many sessions that start with no memory of earlier
+ones. Start every session this way, before changing code:
+
+1. Run `scripts/agent-init.sh`. It shows the branch and recent commits,
+   builds everything, runs the core unit tests and an end-to-end smoke check,
+   and lists features that don't pass yet. If it fails, fixing that comes
+   first: don't build new work on a broken tree.
+2. Read the newest entries in `docs/agent/progress.md` and `git log`.
+3. Pick one thing to do, preferably a `passes: false` feature in
+   `docs/agent/features.json` or the "Next" item in progress.md, and work on
+   just that.
+
+While working:
+
+- Prove behaviour end to end, not only with unit tests: add or extend a test
+  in `e2e/` (see `e2e/README.md`) and run `make e2e`.
+- Commit in small steps with messages that say why.
+- Flip a feature to `passes: true` only when an e2e test in `verified_by`
+  runs green for it. Never delete or weaken a feature or a check to make the
+  list look done; a known bug stays as a `knownBug(...)` check.
+
+Before you stop, add a short entry at the top of `docs/agent/progress.md`:
+what changed, what you verified and how, what's broken or left, and the next
+step. Leave the tree building and `make test` and `make e2e` passing.
+
 ## Quick Reference
 
 **Bubbletea Message Types** (`internal/ui/messages.go`):
