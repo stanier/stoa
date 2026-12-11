@@ -326,16 +326,34 @@ func workFromDB(id string, row *agentdb.SessionWork) *storedWork {
 // compactBetweenSteps runs auto-compaction between two LLM calls of one turn.
 // Compaction otherwise only runs when a turn ends, so a turn with a large
 // step budget could outgrow the context window before it got there. The size
-// of the next call is the last call's input and output plus the new tool
-// result. With no token count from the provider, maybeAutoCompact estimates
-// from the history instead.
-func (s *Server) compactBetweenSteps(ctx context.Context, sess *Session, lastInput, lastOutput int, toolResult string, sendEvent func(agentproto.Event)) {
+// of the next call is the last call's input and output plus the tool results
+// added since. With no token count from the provider, maybeAutoCompact
+// estimates from the history instead.
+func (s *Server) compactBetweenSteps(ctx context.Context, sess *Session, lastInput, lastOutput int, sendEvent func(agentproto.Event)) {
 	if !s.cfg.Compaction.Enabled {
 		return
 	}
 	tokens := 0
 	if lastInput > 0 {
-		tokens = lastInput + lastOutput + len(toolResult)/4
+		sess.mu.Lock()
+		tokens = lastInput + lastOutput + trailingToolResultTokens(sess.messages)
+		sess.mu.Unlock()
 	}
 	s.maybeAutoCompact(ctx, sess, tokens, sendEvent)
+}
+
+// trailingToolResultTokens estimates the tool results at the end of the
+// history, which were added after the last LLM call.
+func trailingToolResultTokens(msgs []chat.Message) int {
+	n := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		isResult := m.Role == chat.RoleTool ||
+			(m.Role == chat.RoleUser && (strings.HasPrefix(m.Content, "[Tool result for ") || strings.HasPrefix(m.Content, "[Tool error for ")))
+		if !isResult {
+			break
+		}
+		n += len(m.Content)/4 + 1
+	}
+	return n
 }

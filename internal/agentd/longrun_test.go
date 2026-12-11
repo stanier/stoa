@@ -451,6 +451,23 @@ func TestCompaction_BetweenSteps(t *testing.T) {
 	}
 }
 
+func TestTrailingToolResultTokens(t *testing.T) {
+	tool := chat.NewMessage(chat.RoleTool, strings.Repeat("r", 400))
+	msgs := []chat.Message{
+		chat.NewUserMessage("[Tool result for old]: " + strings.Repeat("o", 4000)),
+		chat.NewAssistantMessage("between"),
+		chat.NewUserMessage("[Tool result for a]: " + strings.Repeat("a", 79)), // 100 chars
+		chat.NewUserMessage("[Tool error for b]: " + strings.Repeat("b", 80)),  // 100 chars
+		tool,
+	}
+	if got, want := trailingToolResultTokens(msgs), (100/4+1)*2+(400/4+1); got != want {
+		t.Errorf("got %d, want %d (only the results after the assistant message)", got, want)
+	}
+	if got := trailingToolResultTokens([]chat.Message{chat.NewUserMessage("hi")}); got != 0 {
+		t.Errorf("plain user message counted: %d", got)
+	}
+}
+
 func TestContinueTurn_WhatCanBeContinued(t *testing.T) {
 	s := newTestServer(t)
 	s.llmClient = &longRunLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "ok"} }}
