@@ -70,6 +70,11 @@ type StreamChunk struct {
 	OutputTokens int    // Populated on Done chunk: tokens in the generated response
 	StopSequence string // Populated on Done chunk if a stop sequence triggered completion
 
+	// Populated on Done chunk by providers with prompt caching: the part of
+	// InputTokens read from the cache, and the part written to it.
+	CacheReadTokens     int
+	CacheCreationTokens int
+
 	// PII anonymization metadata from the sidecar. Non-nil only when pii-filter is
 	// active. InputAnonymizations is set on the first chunk per request;
 	// OutputAnonymizations lists substitutions made in this specific chunk.
