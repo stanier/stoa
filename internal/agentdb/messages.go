@@ -18,8 +18,8 @@ func (d *DB) InsertMessages(ctx context.Context, sessionID string, msgs []chat.M
 	}
 	const q = `
 		INSERT INTO agentd_messages
-		  (session_id, seq, role, content, thinking, tool_name, tool_use_id, tool_success, parts)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		  (session_id, seq, role, content, thinking, tool_name, tool_use_id, tool_success, parts, tool_calls)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		ON CONFLICT (session_id, seq) DO NOTHING`
 	batch := &pgx.Batch{}
 	for i, m := range msgs {
@@ -27,10 +27,14 @@ func (d *DB) InsertMessages(ctx context.Context, sessionID string, msgs []chat.M
 		if err != nil {
 			return fmt.Errorf("agentdb: encode parts seq %d: %w", seqStart+i, err)
 		}
+		calls, err := marshalToolCalls(m.ToolCalls)
+		if err != nil {
+			return fmt.Errorf("agentdb: message seq %d: %w", seqStart+i, err)
+		}
 		batch.Queue(q,
 			sessionID, seqStart+i,
 			string(m.Role), m.Content, m.Thinking,
-			m.ToolName, m.ToolUseID, m.ToolSuccess, parts,
+			m.ToolName, m.ToolUseID, m.ToolSuccess, parts, calls,
 		)
 	}
 	br := d.pool.SendBatch(ctx, batch)
@@ -46,7 +50,7 @@ func (d *DB) InsertMessages(ctx context.Context, sessionID string, msgs []chat.M
 // GetMessages returns all non-system messages for a session in seq order.
 func (d *DB) GetMessages(ctx context.Context, sessionID string) ([]chat.Message, error) {
 	const q = `
-		SELECT role, content, thinking, tool_name, tool_use_id, tool_success, parts, created_at
+		SELECT role, content, thinking, tool_name, tool_use_id, tool_success, parts, tool_calls, created_at
 		FROM agentd_messages
 		WHERE session_id=$1
 		ORDER BY seq ASC`
@@ -60,13 +64,18 @@ func (d *DB) GetMessages(ctx context.Context, sessionID string) ([]chat.Message,
 	for rows.Next() {
 		var m chat.Message
 		var role string
-		var parts []byte
-		if err := rows.Scan(&role, &m.Content, &m.Thinking, &m.ToolName, &m.ToolUseID, &m.ToolSuccess, &parts, &m.Timestamp); err != nil {
+		var parts, calls []byte
+		if err := rows.Scan(&role, &m.Content, &m.Thinking, &m.ToolName, &m.ToolUseID, &m.ToolSuccess, &parts, &calls, &m.Timestamp); err != nil {
 			return nil, fmt.Errorf("agentdb: scan message: %w", err)
 		}
 		m.Role = chat.Role(role)
 		if err := decodeParts(&m, parts); err != nil {
 			return nil, fmt.Errorf("agentdb: decode parts: %w", err)
+		}
+		if len(calls) > 0 && string(calls) != "[]" && string(calls) != "null" {
+			if err := json.Unmarshal(calls, &m.ToolCalls); err != nil {
+				return nil, fmt.Errorf("agentdb: decode tool calls: %w", err)
+			}
 		}
 		msgs = append(msgs, m)
 	}
@@ -112,4 +121,17 @@ func decodeParts(m *chat.Message, raw []byte) error {
 	}
 	chat.ApplyStoredParts(m, parts)
 	return nil
+}
+
+// marshalToolCalls encodes an assistant message's tool calls for the
+// tool_calls JSONB column. A message without calls stores an empty array.
+func marshalToolCalls(calls []chat.ToolCall) ([]byte, error) {
+	if len(calls) == 0 {
+		return []byte("[]"), nil
+	}
+	b, err := json.Marshal(calls)
+	if err != nil {
+		return nil, fmt.Errorf("encode tool calls: %w", err)
+	}
+	return b, nil
 }

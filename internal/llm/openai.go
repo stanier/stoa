@@ -264,17 +264,7 @@ func (c *OpenAIClient) extractThinkingFromContent(content string) (string, strin
 // SendMessage sends a message and returns the complete response
 func (c *OpenAIClient) SendMessage(ctx context.Context, messages []chat.Message, tools []Tool) (string, error) {
 	// Convert our message format to OpenAI format
-	apiMessages := make([]openai.ChatCompletionMessageParamUnion, 0, len(messages))
-	for _, msg := range messages {
-		switch msg.Role {
-		case chat.RoleUser:
-			apiMessages = append(apiMessages, openAIUserMessage(msg))
-		case chat.RoleAssistant:
-			apiMessages = append(apiMessages, openai.AssistantMessage(msg.Content))
-		case chat.RoleSystem:
-			apiMessages = append(apiMessages, openai.SystemMessage(msg.Content))
-		}
-	}
+	apiMessages := openAIMessagesFromChat(messages)
 
 	// Merge model override from context if present.
 	ov := OverridesFromContext(ctx)
@@ -394,17 +384,7 @@ func (c *OpenAIClient) SendMessage(ctx context.Context, messages []chat.Message,
 // Per-session overrides are read from ctx via OverridesFromContext.
 func (c *OpenAIClient) StreamMessage(ctx context.Context, messages []chat.Message, tools []Tool) (<-chan StreamChunk, error) {
 	// Convert our message format to OpenAI format
-	apiMessages := make([]openai.ChatCompletionMessageParamUnion, 0, len(messages))
-	for _, msg := range messages {
-		switch msg.Role {
-		case chat.RoleUser:
-			apiMessages = append(apiMessages, openAIUserMessage(msg))
-		case chat.RoleAssistant:
-			apiMessages = append(apiMessages, openai.AssistantMessage(msg.Content))
-		case chat.RoleSystem:
-			apiMessages = append(apiMessages, openai.SystemMessage(msg.Content))
-		}
-	}
+	apiMessages := openAIMessagesFromChat(messages)
 
 	// Merge global config with per-session overrides from context.
 	o := OverridesFromContext(ctx)

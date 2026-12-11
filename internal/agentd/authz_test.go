@@ -66,13 +66,13 @@ func TestExecuteToolCall_RejectsToolOutsideAllowlist(t *testing.T) {
 	s, readTool, shellTool := newAllowlistServer(t)
 	sess := restrictedSession(s, []string{"read_file"})
 
-	out, cont, err := executeToolCall(context.Background(), s, sess,
+	out, ok, err := executeToolCall(context.Background(), s, sess,
 		&llm.ToolUse{Name: "shell_exec", Parameters: json.RawMessage(`{}`)}, 0)
 	if err != nil {
 		t.Fatalf("unexpected fatal error: %v", err)
 	}
-	if !cont || !strings.HasPrefix(out, "ERROR:") {
-		t.Fatalf("expected a recoverable tool error, got cont=%v out=%q", cont, out)
+	if ok || !strings.HasPrefix(out, "ERROR:") {
+		t.Fatalf("expected a recoverable tool error, got ok=%v out=%q", ok, out)
 	}
 	if n := shellTool.calls.Load(); n != 0 {
 		t.Fatalf("disallowed tool ran %d time(s)", n)

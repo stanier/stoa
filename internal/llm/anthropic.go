@@ -158,22 +158,7 @@ func (c *AnthropicClient) SendMessage(ctx context.Context, messages []chat.Messa
 		apiMessages = rebuildAnthropicMessages(raw.Messages)
 		systemBlocks = rebuildAnthropicSystem(raw.System)
 	} else {
-		apiMessages = make([]anthropic.MessageParam, 0, len(messages))
-		for _, msg := range messages {
-			switch msg.Role {
-			case chat.RoleSystem:
-				systemBlocks = append(systemBlocks, anthropic.TextBlockParam{Text: msg.Content})
-			case chat.RoleUser:
-				apiMessages = append(apiMessages, anthropicUserMessage(msg))
-			case chat.RoleAssistant:
-				apiMessages = append(apiMessages, anthropic.MessageParam{
-					Role: anthropic.MessageParamRoleAssistant,
-					Content: []anthropic.ContentBlockParamUnion{{
-						OfText: &anthropic.TextBlockParam{Text: msg.Content},
-					}},
-				})
-			}
-		}
+		systemBlocks, apiMessages = anthropicMessagesFromChat(messages)
 	}
 
 	// Merge model override from context if present.
@@ -262,22 +247,7 @@ func (c *AnthropicClient) StreamMessage(ctx context.Context, messages []chat.Mes
 		apiMessages = rebuildAnthropicMessages(raw.Messages)
 		systemBlocks = rebuildAnthropicSystem(raw.System)
 	} else {
-		apiMessages = make([]anthropic.MessageParam, 0, len(messages))
-		for _, msg := range messages {
-			switch msg.Role {
-			case chat.RoleSystem:
-				systemBlocks = append(systemBlocks, anthropic.TextBlockParam{Text: msg.Content})
-			case chat.RoleUser:
-				apiMessages = append(apiMessages, anthropicUserMessage(msg))
-			case chat.RoleAssistant:
-				apiMessages = append(apiMessages, anthropic.MessageParam{
-					Role: anthropic.MessageParamRoleAssistant,
-					Content: []anthropic.ContentBlockParamUnion{{
-						OfText: &anthropic.TextBlockParam{Text: msg.Content},
-					}},
-				})
-			}
-		}
+		systemBlocks, apiMessages = anthropicMessagesFromChat(messages)
 	}
 
 	// Create message parameters — MaxTokens set below after merging overrides.

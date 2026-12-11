@@ -15,6 +15,7 @@ import (
 // ParseOpenAIMessages converts OpenAI wire messages to internal chat.Message format.
 func ParseOpenAIMessages(msgs []OpenAIMessage) ([]chat.Message, error) {
 	result := make([]chat.Message, 0, len(msgs))
+	toolNames := map[string]string{} // tool call id -> function name
 	for _, m := range msgs {
 		content, imageParts, audioParts, err := extractOpenAIContent(m.Content)
 		if err != nil {
@@ -30,11 +31,28 @@ func ParseOpenAIMessages(msgs []OpenAIMessage) ([]chat.Message, error) {
 			msg.AudioParts = audioParts
 			result = append(result, msg)
 		case "assistant":
-			result = append(result, chat.NewAssistantMessage(content))
+			if len(m.ToolCalls) == 0 {
+				result = append(result, chat.NewAssistantMessage(content))
+				break
+			}
+			calls := make([]chat.ToolCall, 0, len(m.ToolCalls))
+			for _, tc := range m.ToolCalls {
+				toolNames[tc.ID] = tc.Function.Name
+				var input json.RawMessage
+				if tc.Function.Arguments != "" && json.Valid([]byte(tc.Function.Arguments)) {
+					input = json.RawMessage(tc.Function.Arguments)
+				}
+				calls = append(calls, chat.ToolCall{ID: tc.ID, Name: tc.Function.Name, Input: input})
+			}
+			result = append(result, chat.NewAssistantToolCallMessage(content, calls))
 		case "system":
 			result = append(result, chat.NewSystemMessage(content))
 		case "tool":
-			result = append(result, chat.NewToolResultMessage(m.Name, m.ToolCallID, content, true))
+			name := m.Name
+			if name == "" {
+				name = toolNames[m.ToolCallID]
+			}
+			result = append(result, chat.NewToolResultMessage(name, m.ToolCallID, content, true))
 		}
 	}
 	return result, nil
@@ -144,25 +162,43 @@ func ParseAnthropicMessages(msgs []AnthropicMessage, systemRaw json.RawMessage) 
 		}
 	}
 
+	toolNames := map[string]string{} // tool_use id -> tool name
 	for _, m := range msgs {
-		content, imageParts, toolUseID, toolName, err := extractAnthropicContent(m.Content)
+		content, imageParts, results, calls, err := extractAnthropicContent(m.Content)
 		if err != nil {
 			return nil, fmt.Errorf("message %q: %w", m.Role, err)
 		}
 		switch m.Role {
 		case "user":
-			if toolUseID != "" {
-				result = append(result, chat.NewToolResultMessage(toolName, toolUseID, content, true))
-			} else {
+			// Each tool_result block answers one call; they come first in
+			// the turn, so they go into the history ahead of any text.
+			for _, r := range results {
+				result = append(result, chat.NewToolResultMessage(toolNames[r.ToolUseID], r.ToolUseID, r.Content, !r.IsError))
+			}
+			if len(results) == 0 || content != "" || len(imageParts) > 0 {
 				msg := chat.NewUserMessage(content)
 				msg.ImageParts = imageParts
 				result = append(result, msg)
 			}
 		case "assistant":
-			result = append(result, chat.NewAssistantMessage(content))
+			if len(calls) == 0 {
+				result = append(result, chat.NewAssistantMessage(content))
+				break
+			}
+			for _, c := range calls {
+				toolNames[c.ID] = c.Name
+			}
+			result = append(result, chat.NewAssistantToolCallMessage(content, calls))
 		}
 	}
 	return result, nil
+}
+
+// anthropicToolResult is one tool_result block from an Anthropic user turn.
+type anthropicToolResult struct {
+	ToolUseID string
+	Content   string
+	IsError   bool
 }
 
 // ParseAnthropicTools converts Anthropic tool definitions to internal llm.Tool format.
@@ -207,35 +243,39 @@ func extractAnthropicSystem(raw json.RawMessage) (string, error) {
 }
 
 // extractAnthropicContent extracts text and image parts from an Anthropic message
-// content field (string or []block). Returns (text, imageParts, toolUseID, toolName, err).
-func extractAnthropicContent(raw json.RawMessage) (string, []chat.ImagePart, string, string, error) {
+// content field (string or []block), along with its tool_result blocks (user
+// turns) and tool_use blocks (assistant turns), in order.
+func extractAnthropicContent(raw json.RawMessage) (string, []chat.ImagePart, []anthropicToolResult, []chat.ToolCall, error) {
 	if len(raw) == 0 {
-		return "", nil, "", "", nil
+		return "", nil, nil, nil, nil
 	}
 	// Plain string
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return s, nil, "", "", nil
+		return s, nil, nil, nil, nil
 	}
 	// Array of content blocks
 	var blocks []AnthropicContentBlock
 	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return "", nil, "", "", fmt.Errorf("cannot parse message content: %w", err)
+		return "", nil, nil, nil, fmt.Errorf("cannot parse message content: %w", err)
 	}
 	var sb strings.Builder
 	var imageParts []chat.ImagePart
-	var toolUseID, toolName string
+	var results []anthropicToolResult
+	var calls []chat.ToolCall
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
 			sb.WriteString(b.Text)
+		case "tool_use":
+			calls = append(calls, chat.ToolCall{ID: b.ID, Name: b.Name, Input: b.Input})
 		case "tool_result":
-			toolUseID = b.ToolUseID
+			r := anthropicToolResult{ToolUseID: b.ToolUseID, IsError: b.IsError}
 			// Content may be string or blocks
 			if len(b.Content) > 0 {
-				inner, _, _, _, _ := extractAnthropicContent(b.Content)
-				sb.WriteString(inner)
+				r.Content, _, _, _, _ = extractAnthropicContent(b.Content)
 			}
+			results = append(results, r)
 		case "image":
 			if len(b.Source) == 0 {
 				continue
@@ -261,7 +301,7 @@ func extractAnthropicContent(raw json.RawMessage) (string, []chat.ImagePart, str
 			imageParts = append(imageParts, ip)
 		}
 	}
-	return sb.String(), imageParts, toolUseID, toolName, nil
+	return sb.String(), imageParts, results, calls, nil
 }
 
 // ─── internal StreamChunk → OpenAI SSE ────────────────────────────────────
