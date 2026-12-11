@@ -36,15 +36,11 @@ are done. Also done:
   session and its messages; sessions load on first use, the session list reads
   Postgres (message counts included), and a session unused for
   `agentd.idle_session_ttl` (default 1h) is saved and dropped again.
+- **Bridge auth lookups**: concurrent cache misses for one user share one authd
+  request, expired entries are pruned, and identifiers are URL-escaped (a
+  plus-addressed email used to arrive at authd with a space).
 - **Old tool results are cleared** from what the model is sent once they pass
   200 KB (`agentd.tool_result_clearing`), keeping the stored history whole.
-
-### Thundering herd on bridge auth cache
-**File:** `internal/bridges/base.go` (`ResolveAccessPolicy`)
-
-On a cache miss the status is fetched without an in-flight guard, so
-concurrent misses for one user all call authd. Each bridge reads messages in
-one loop today, which limits it. A `singleflight` would close it.
 
 ### Full re-render on every viewport update
 **File:** `internal/ui/view.go` (markdown rendering)
