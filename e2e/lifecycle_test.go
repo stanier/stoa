@@ -83,7 +83,6 @@ func TestAgentd_AutoCompaction(t *testing.T) {
 	// The next turn must carry the summary to the model, or the compacted
 	// history is simply lost.
 	t.Run("summary reaches the model", func(t *testing.T) {
-		knownBug(t, "summary-role messages are dropped by the OpenAI and Anthropic clients")
 		llm.Script(fakellm.Reply{Content: "PELICAN."})
 		c.send("what was the codeword?")
 		c.untilDone(nil)

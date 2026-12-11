@@ -66,18 +66,11 @@ that check each one. A feature is `passes: true` only when an e2e test named
 in `verified_by` checks it and runs green without skipping. `TestFeatureList`
 checks the file is well formed and that every named test exists.
 
-### Hooks for features in progress
+### Long-running sessions
 
-Work is under way in agentd on a configurable step budget (today the loop
-stops after a fixed 10 iterations), a task list / progress tool, and handing
-off state at compaction. When those land, add an entry for each to
-`features.json` and a test here. Suggested shapes:
-
-- **Step budget**: script a model that keeps calling a rank-0 tool; set the
-  budget in `agentdOpts.ExtraYAML`; assert the number of model requests and
-  that the turn ends with a clear message rather than silently.
-- **Task list tool**: script calls to the tool across two turns and a
-  restart; assert the list in the next model request and after `restart()`.
-- **Compaction hand-off**: reuse `TestAgentd_AutoCompaction`'s setup and
-  assert that the hand-off content appears in the first model request after
-  compaction (this also needs bug 2 in progress.md fixed).
+`longrun_test.go` covers the step budget and `continue`, the `task_list` tool
+across a restart, and compaction between steps with its hand-off (see
+docs/LONG_RUNNING_SESSIONS.md). When the task list is in use, or few steps are
+left, agentd ends each request with a `<session-state>` user message, so
+`fakellm.LastUserContains` sees that note rather than the user's message; match
+with `Request.Contains` in those tests.

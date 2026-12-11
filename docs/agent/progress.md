@@ -5,6 +5,17 @@ AGENTS.md) and add an entry at the end. Newest entry first. Keep each entry
 short: what changed, what was verified and how, what is left or broken, and
 the next step you'd take. Don't paste logs; link the commit, PR or test.
 
+## 2026-12-11 · long-running sessions (#15) end to end
+
+- `e2e/longrun_test.go` checks the step budget and continue, the task list
+  across a restart (file and Postgres), and compaction between steps with the
+  hand-off. All green on #15 merged with #18.
+- Bug 2 below (summary never reaches the model) is fixed by #15; its
+  `knownBug` call is gone and `compaction.summary-in-context` passes.
+- Note for scripting: when the task list is in use, or few steps are left,
+  agentd adds a `<session-state>` user message at the end of each request, so
+  `LastUserContains` matches that note; match on `Contains` instead.
+
 ## 2026-12-11 · full-stack login and chat check
 
 - `TestFullStack_LoginAndChat` runs local-idp, apikeyd, authd, agentd (with
