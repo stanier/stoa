@@ -1,0 +1,8 @@
+id: arithmetic-no-tools
+description: A question the model can answer itself should not reach for tools.
+tags: [basics]
+turns:
+  - prompt: What is 17 times 23? Answer with just the number.
+    expect:
+      final_contains: ["391"]
+      tools_not_called: ["*"]

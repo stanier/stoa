@@ -1,0 +1,41 @@
+id: subagent-waiting-state
+description: >
+  The manual check in docs/test-prompts/subagent-waiting-state.txt, as a task:
+  a sub-agent that waits for a message, is messaged, completes, and a second
+  one that is cancelled while waiting.
+tags: [subagents]
+turns:
+  - prompt: >
+      Spawn a sub-agent whose entire task is: "Immediately call wait_for_message
+      and wait. Do not do anything else until you receive a message." Then call
+      list_agents and report whether the agent's status is "waiting". Do not
+      take any other action.
+    expect:
+      tools_called: ["spawn_agent", "list_agents"]
+      final_contains: ["waiting"]
+  - prompt: >
+      Send the waiting agent the message: "Your task is now complete. Please
+      summarize what happened." Then call list_agents and report the agent's
+      current status. Do not take any other action.
+    wait_for_agents: true
+    expect:
+      tools_called: ["message_agent"]
+  - prompt: Call list_agents and report the final status of the first agent. Do not take any other action.
+    expect:
+      tools_called: ["list_agents"]
+      final_contains: ["completed"]
+  - prompt: >
+      Spawn a second sub-agent with the same task: "Immediately call
+      wait_for_message and wait. Do not do anything else until you receive a
+      message." Then call list_agents and confirm it shows "waiting". Do not
+      take any other action.
+    expect:
+      tools_called: ["spawn_agent", "list_agents"]
+      final_contains: ["waiting"]
+  - prompt: >
+      Cancel the second agent using cancel_agent. Then call list_agents and
+      confirm it shows "cancelled". Do not take any other action.
+    wait_for_agents: true
+    expect:
+      tools_called: ["cancel_agent"]
+      final_contains: ["cancel"]
