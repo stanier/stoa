@@ -13,6 +13,8 @@ the next step you'd take. Don't paste logs; link the commit, PR or test.
 - `cancel` now stops a running turn (it was ignored, as noted below);
   `TestAgentd_CancelThenContinue` and `agentd.cancel` cover it, including a
   message sent the moment `done` arrives, which agentd used to refuse as busy.
+- The auto-compaction event now carries the message counts and the summary;
+  `TestAgentd_CompactionBetweenStepsHandsOff` checks them.
 - Bug 2 below (summary never reaches the model) is fixed by #15; its
   `knownBug` call is gone and `compaction.summary-in-context` passes.
 - Note for scripting: when the task list is in use, or few steps are left,

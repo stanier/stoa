@@ -122,8 +122,12 @@ func TestAgentd_CompactionBetweenStepsHandsOff(t *testing.T) {
 	if errs := tr.errors(); len(errs) > 0 {
 		t.Fatalf("error events: %v", errs)
 	}
-	if n := len(tr.ofType(agentproto.EventTypeCompaction)); n != 1 {
-		t.Fatalf("compaction events = %d, want 1 (between the two steps)", n)
+	comp := tr.ofType(agentproto.EventTypeCompaction)
+	if len(comp) != 1 {
+		t.Fatalf("compaction events = %d, want 1 (between the two steps)", len(comp))
+	}
+	if c := comp[0].Compaction; c == nil || c.MessagesBefore <= c.MessagesAfter || !strings.Contains(c.Summary, "PELICAN") {
+		t.Errorf("compaction event lacks its details: %+v", c)
 	}
 	if tr.Done.FullContent != "Carrying on with json." {
 		reqs := llm.Requests()
