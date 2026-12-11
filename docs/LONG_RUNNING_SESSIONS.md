@@ -66,7 +66,7 @@ is authoritative over the summary.
 ## Trying it
 
 - In a test, use a fake `llm.Client` that always returns a tool call (see
-  `scriptedLLM` in `internal/agentd/longrun_test.go`) and set
+  `longRunLLM` in `internal/agentd/longrun_test.go`) and set
   `SessionConfig.MaxSteps` to 2. Expect two LLM calls, then `step_budget` and
   `done`. Send `continue` and expect the next call's last user message to hold
   a `<session-state>` note that says the previous turn stopped at its budget,

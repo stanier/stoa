@@ -17,16 +17,16 @@ import (
 	"github.com/stanier/stoa/internal/llm"
 )
 
-// scriptedLLM is an llm.Client whose reply to call n comes from reply(n).
+// longRunLLM is an llm.Client whose reply to call n comes from reply(n).
 // It records the messages and tools of every call.
-type scriptedLLM struct {
+type longRunLLM struct {
 	mu    sync.Mutex
 	calls [][]chat.Message
 	tools [][]llm.Tool
 	reply func(n int) llm.StreamChunk
 }
 
-func (c *scriptedLLM) StreamMessage(_ context.Context, msgs []chat.Message, tools []llm.Tool) (<-chan llm.StreamChunk, error) {
+func (c *longRunLLM) StreamMessage(_ context.Context, msgs []chat.Message, tools []llm.Tool) (<-chan llm.StreamChunk, error) {
 	c.mu.Lock()
 	n := len(c.calls)
 	c.calls = append(c.calls, append([]chat.Message(nil), msgs...))
@@ -39,19 +39,19 @@ func (c *scriptedLLM) StreamMessage(_ context.Context, msgs []chat.Message, tool
 	close(ch)
 	return ch, nil
 }
-func (c *scriptedLLM) SendMessage(context.Context, []chat.Message, []llm.Tool) (string, error) {
+func (c *longRunLLM) SendMessage(context.Context, []chat.Message, []llm.Tool) (string, error) {
 	return "the earlier work was about the widget", nil
 }
-func (c *scriptedLLM) ListModels(context.Context) ([]string, error)           { return nil, nil }
-func (c *scriptedLLM) ListModelInfo(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
+func (c *longRunLLM) ListModels(context.Context) ([]string, error)           { return nil, nil }
+func (c *longRunLLM) ListModelInfo(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 
-func (c *scriptedLLM) call(n int) []chat.Message {
+func (c *longRunLLM) call(n int) []chat.Message {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.calls[n]
 }
 
-func (c *scriptedLLM) callCount() int {
+func (c *longRunLLM) callCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.calls)
@@ -227,7 +227,7 @@ func TestLoop_StopsAtBudgetAndContinues(t *testing.T) {
 	s := newTestServer(t)
 	s.cfg.Agentd.MaxSteps = 3
 	finish := false
-	llmc := &scriptedLLM{reply: func(n int) llm.StreamChunk {
+	llmc := &longRunLLM{reply: func(n int) llm.StreamChunk {
 		if finish {
 			return llm.StreamChunk{Content: "all done"}
 		}
@@ -305,7 +305,7 @@ func toolNames(tools []llm.Tool) string {
 func TestLoop_TaskListCanBeDisabled(t *testing.T) {
 	s := newTestServer(t)
 	s.cfg.Agentd.DisableTaskList = true
-	llmc := &scriptedLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "hi"} }}
+	llmc := &longRunLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "hi"} }}
 	s.llmClient = llmc
 	sess := seedSession(s, "off")
 	if _, _, _, _, err := handleMessage(s, sess, "hello", nil, func(agentproto.Event) {}); err != nil {
@@ -359,7 +359,7 @@ func TestCallMessages_SummaryAndNote(t *testing.T) {
 func TestCompaction_HandsOffTaskList(t *testing.T) {
 	s := newTestServer(t)
 	s.cfg.Compaction = config.CompactionConfig{Enabled: true, CompactThreshold: 10, MaxTokens: 1000, KeepRecent: 2}
-	llmc := &scriptedLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "ok"} }}
+	llmc := &longRunLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "ok"} }}
 	s.llmClient = llmc
 	sess := seedSession(s, "compact")
 	_, _ = sess.tasks.apply(taskListInput{Action: "log", Text: "parser works; tests next"}, time.Now())
@@ -396,7 +396,7 @@ func TestCompaction_HandsOffTaskList(t *testing.T) {
 // reply.
 func TestContinueTurn_WhatCanBeContinued(t *testing.T) {
 	s := newTestServer(t)
-	s.llmClient = &scriptedLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "ok"} }}
+	s.llmClient = &longRunLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "ok"} }}
 	send, _ := collectEvents()
 	for _, tc := range []struct {
 		name string
