@@ -543,6 +543,7 @@ func (s *Server) handleRestoreMessages(w http.ResponseWriter, r *http.Request, s
 		}
 	}
 	sess.messages = append(kept, msgs...)
+	sess.toolResultsCleared = 0
 	sess.mu.Unlock()
 
 	logging.Infof("agentd: session %s restored (%d messages)", sess.id, len(msgs))

@@ -123,6 +123,8 @@ func (s *Server) callTools(sess *Session, tools []llm.Tool) []llm.Tool {
 // first is true on the first call of a turn; that call consumes the
 // paused-turn and compaction flags.
 func (s *Server) callMessages(sess *Session, msgs []chat.Message, stepsLeft, budget int, first bool) []chat.Message {
+	msgs = s.clearOldToolResults(sess, msgs)
+
 	sess.mu.Lock()
 	tasks := sess.tasks.clone()
 	paused := sess.pausedAfterSteps
@@ -222,6 +224,7 @@ func (s *Server) pauseAtBudget(sess *Session, budget int, sendEvent func(agentpr
 // call gets a hand-off note. Called with sess.mu held.
 func markCompacted(sess *Session) {
 	sess.compactedSinceCall = true
+	sess.toolResultsCleared = 0
 }
 
 // resetWork clears the task list and paused flag when a conversation is
@@ -230,6 +233,7 @@ func resetWork(sess *Session) {
 	sess.tasks = taskState{}
 	sess.pausedAfterSteps = 0
 	sess.compactedSinceCall = false
+	sess.toolResultsCleared = 0
 	sess.workDirty = true
 }
 
