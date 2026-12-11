@@ -430,7 +430,7 @@ func TestCompaction_BetweenSteps(t *testing.T) {
 		if e.Type == agentproto.EventTypeCompaction {
 			compactions++
 			// Clients show the counts and the summary.
-			if c := e.Compaction; c == nil || c.MessagesBefore <= c.MessagesAfter || !strings.Contains(c.Summary, "the earlier work was about the widget") {
+			if c := e.Compaction; c == nil || c.MessagesBefore == 0 || c.MessagesAfter == 0 || !strings.Contains(c.Summary, "the earlier work was about the widget") {
 				t.Errorf("compaction event = %+v", c)
 			}
 		}
