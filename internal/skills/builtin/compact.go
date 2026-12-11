@@ -105,7 +105,7 @@ func (c *CompactCommand) Execute(ctx context.Context, args []string, state *skil
 	}
 
 	// Add summary message
-	newMessages = append(newMessages, chat.NewSummaryMessage("Conversation manually compacted"))
+	newMessages = append(newMessages, chat.NewSummaryMessage(chat.CompactedManualNotice))
 
 	// Count new tokens
 	newTokens, _ := tokenCounter.CountMessages(newMessages)

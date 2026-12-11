@@ -55,8 +55,9 @@ Two fixes make compaction safe for long work:
 
 - The compaction summary (`chat.RoleSummary`) used to be dropped by the LLM
   clients, so after compaction the model saw nothing of the earlier
-  conversation. agentd now sends it as a user message that starts
-  `[Summary of the earlier conversation, which was compacted]`.
+  conversation. agentd and the standalone TUI now send it as a user message
+  that starts `[Summary of the earlier conversation, which was compacted]`
+  (`chat.ForModel`), and leave out the short on-screen compaction notices.
 - In DB mode, messages added after a compaction were inserted at sequence
   numbers that already existed and silently lost, and a restart restored the
   pre-compaction history. agentd now rewrites the session's messages in one

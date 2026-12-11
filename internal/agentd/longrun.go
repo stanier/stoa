@@ -22,8 +22,8 @@ import (
 // Display-only markers appended after compaction. They are summary messages
 // for the user's benefit and are not shown to the model.
 const (
-	compactedAutoMarker   = "Conversation automatically compacted."
-	compactedManualMarker = "Conversation manually compacted"
+	compactedAutoMarker   = chat.CompactedAutoNotice
+	compactedManualMarker = chat.CompactedManualNotice
 )
 
 // stepBudget returns how many LLM calls one turn of sess may make: the
@@ -137,11 +137,10 @@ func (s *Server) callMessages(sess *Session, msgs []chat.Message, stepsLeft, bud
 	out := make([]chat.Message, 0, len(msgs)+1)
 	for _, m := range msgs {
 		if m.Role == chat.RoleSummary {
-			if m.Content == compactedAutoMarker || m.Content == compactedManualMarker {
+			var keep bool
+			if m, keep = chat.ForModel(m); !keep {
 				continue
 			}
-			m.Role = chat.RoleUser
-			m.Content = "[Summary of the earlier conversation, which was compacted]\n" + m.Content
 		}
 		out = append(out, m)
 	}
