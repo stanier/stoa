@@ -176,10 +176,14 @@ func (s *StdioServer) handleToolsCall(ctx context.Context, req *JSONRPCRequest) 
 	var params struct {
 		Name      string                 `json:"name"`
 		Arguments map[string]interface{} `json:"arguments"`
+		Meta      map[string]interface{} `json:"_meta"`
 	}
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		s.sendError(req.ID, -32602, fmt.Sprintf("Invalid params: %v", err))
 		return
+	}
+	if userID, ok := params.Meta[MetaUserID].(string); ok && userID != "" {
+		ctx = WithCallerUser(ctx, userID)
 	}
 
 	result, err := s.server.CallTool(ctx, params.Name, params.Arguments)

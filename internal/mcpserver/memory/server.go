@@ -33,10 +33,20 @@ func (e *Entry) isExpired() bool {
 }
 
 // storageData is the top-level JSON structure persisted to disk.
+//
+// Calls that say which user they act for (stoa sends it when the server is
+// configured with pass_user_id) see only that user's entries, under Users.
+// Calls that name no user see the shared Entries, which is also where every
+// entry written before per-user stores existed stays.
 type storageData struct {
-	Entries map[string]*Entry `json:"entries"`
-	Version int               `json:"version"`
+	Entries map[string]*Entry            `json:"entries"`
+	Users   map[string]map[string]*Entry `json:"users,omitempty"`
+	Version int                          `json:"version"`
 }
+
+// storageVersion is the version written by this server. Version 1 files have
+// no Users and load as they are.
+const storageVersion = 2
 
 // Server implements an MCP server for persistent key-value memory storage.
 // Entries are stored in a JSON file with atomic writes. Supports TTL, tags,
@@ -44,7 +54,8 @@ type storageData struct {
 type Server struct {
 	mcpserver.BaseServer
 	storagePath string
-	maxEntries  int
+	maxEntries  int  // per store: the shared one and each user's
+	requireUser bool // refuse calls that name no user
 	handlers    map[string]mcpserver.ToolHandler
 	mu          sync.RWMutex
 	data        *storageData
@@ -66,7 +77,7 @@ func NewServer(storagePath, name, version string, maxEntries int) (*Server, erro
 		storagePath: storagePath,
 		maxEntries:  maxEntries,
 		handlers:    make(map[string]mcpserver.ToolHandler),
-		data:        &storageData{Entries: make(map[string]*Entry), Version: 1},
+		data:        &storageData{Entries: make(map[string]*Entry), Version: storageVersion},
 	}
 
 	s.handlers["memory_set"] = s.handleSet
@@ -191,6 +202,42 @@ func (s *Server) ListTools(ctx context.Context) ([]mcpserver.Tool, error) {
 	}, nil
 }
 
+// RequireUser makes the server refuse calls that don't say which user they
+// act for, so nothing is ever read from or written to the shared store. Use
+// it where several people share one stoa.
+func (s *Server) RequireUser(on bool) {
+	s.requireUser = on
+}
+
+// errNoUser is returned for a call that names no user when RequireUser is on.
+var errNoUser = mcpserver.ErrorResult("this memory store keeps each user's entries apart, " +
+	"and this call didn't say which user it is for; set pass_user_id on the server in stoa's config")
+
+// store returns the entries a call may use: the caller's own when the call
+// names a user, otherwise the shared store. A user's store is made on first
+// write when create is set; until then reads see an empty store. Caller must
+// hold s.mu (a write lock when create is set).
+func (s *Server) store(ctx context.Context, create bool) (map[string]*Entry, *mcpserver.CallToolResult) {
+	userID := mcpserver.CallerUser(ctx)
+	if userID == "" {
+		if s.requireUser {
+			return nil, errNoUser
+		}
+		return s.data.Entries, nil
+	}
+	entries, ok := s.data.Users[userID]
+	if !ok {
+		entries = make(map[string]*Entry)
+		if create {
+			if s.data.Users == nil {
+				s.data.Users = make(map[string]map[string]*Entry)
+			}
+			s.data.Users[userID] = entries
+		}
+	}
+	return entries, nil
+}
+
 // CallTool dispatches a tool call to the appropriate handler.
 func (s *Server) CallTool(ctx context.Context, name string, arguments map[string]interface{}) (*mcpserver.CallToolResult, error) {
 	handler, ok := s.handlers[name]
@@ -225,11 +272,15 @@ func (s *Server) handleSet(ctx context.Context, arguments map[string]interface{}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	entries, denied := s.store(ctx, true)
+	if denied != nil {
+		return denied, nil
+	}
 
 	// Enforce capacity limit for new entries.
-	_, exists := s.data.Entries[key]
-	if !exists && s.maxEntries > 0 && len(s.data.Entries) >= s.maxEntries {
-		return mcpserver.ErrorResult(fmt.Sprintf("memory store is full (%d/%d entries); delete some entries first", len(s.data.Entries), s.maxEntries)), nil
+	_, exists := entries[key]
+	if !exists && s.maxEntries > 0 && len(entries) >= s.maxEntries {
+		return mcpserver.ErrorResult(fmt.Sprintf("memory store is full (%d/%d entries); delete some entries first", len(entries), s.maxEntries)), nil
 	}
 
 	now := time.Now()
@@ -260,13 +311,13 @@ func (s *Server) handleSet(ctx context.Context, arguments map[string]interface{}
 	}
 
 	// Preserve created_at when updating an existing key.
-	if existing, ok := s.data.Entries[key]; ok {
+	if existing, ok := entries[key]; ok {
 		entry.CreatedAt = existing.CreatedAt
 	} else {
 		entry.CreatedAt = now
 	}
 
-	s.data.Entries[key] = entry
+	entries[key] = entry
 
 	if err := s.save(); err != nil {
 		return mcpserver.ErrorResult(fmt.Sprintf("entry stored in memory but failed to persist to disk: %v", err)), nil
@@ -287,8 +338,12 @@ func (s *Server) handleGet(ctx context.Context, arguments map[string]interface{}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	entries, denied := s.store(ctx, false)
+	if denied != nil {
+		return denied, nil
+	}
 
-	entry, ok := s.data.Entries[key]
+	entry, ok := entries[key]
 	if !ok {
 		return mcpserver.ErrorResult(fmt.Sprintf("key not found: %s", key)), nil
 	}
@@ -307,12 +362,16 @@ func (s *Server) handleDelete(ctx context.Context, arguments map[string]interfac
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	entries, denied := s.store(ctx, false)
+	if denied != nil {
+		return denied, nil
+	}
 
-	if _, ok := s.data.Entries[key]; !ok {
+	if _, ok := entries[key]; !ok {
 		return mcpserver.ErrorResult(fmt.Sprintf("key not found: %s", key)), nil
 	}
 
-	delete(s.data.Entries, key)
+	delete(entries, key)
 
 	if err := s.save(); err != nil {
 		return mcpserver.ErrorResult(fmt.Sprintf("deleted from memory but failed to persist: %v", err)), nil
@@ -332,9 +391,13 @@ func (s *Server) handleList(ctx context.Context, arguments map[string]interface{
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	store, denied := s.store(ctx, false)
+	if denied != nil {
+		return denied, nil
+	}
 
 	var entries []*Entry
-	for _, entry := range s.data.Entries {
+	for _, entry := range store {
 		if entry.isExpired() {
 			continue
 		}
@@ -384,6 +447,10 @@ func (s *Server) handleSearch(ctx context.Context, arguments map[string]interfac
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	entries, denied := s.store(ctx, false)
+	if denied != nil {
+		return denied, nil
+	}
 
 	type scoredEntry struct {
 		entry *Entry
@@ -391,7 +458,7 @@ func (s *Server) handleSearch(ctx context.Context, arguments map[string]interfac
 	}
 
 	var results []scoredEntry
-	for _, entry := range s.data.Entries {
+	for _, entry := range entries {
 		if entry.isExpired() {
 			continue
 		}
@@ -439,12 +506,16 @@ func (s *Server) handleSearch(ctx context.Context, arguments map[string]interfac
 func (s *Server) handleStats(ctx context.Context, arguments map[string]interface{}) (*mcpserver.CallToolResult, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	entries, denied := s.store(ctx, false)
+	if denied != nil {
+		return denied, nil
+	}
 
-	total := len(s.data.Entries)
+	total := len(entries)
 	expired := 0
 	tagCounts := make(map[string]int)
 
-	for _, entry := range s.data.Entries {
+	for _, entry := range entries {
 		if entry.isExpired() {
 			expired++
 		}
@@ -508,6 +579,7 @@ func (s *Server) save() error {
 		return fmt.Errorf("create storage directory: %w", err)
 	}
 
+	s.data.Version = storageVersion
 	raw, err := json.MarshalIndent(s.data, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal storage: %w", err)
@@ -527,9 +599,19 @@ func (s *Server) save() error {
 // pruneExpiredLocked removes expired entries. Caller must hold s.mu (write lock)
 // or call before any concurrent access.
 func (s *Server) pruneExpiredLocked() {
-	for key, entry := range s.data.Entries {
+	pruneExpired(s.data.Entries)
+	for userID, entries := range s.data.Users {
+		pruneExpired(entries)
+		if len(entries) == 0 {
+			delete(s.data.Users, userID)
+		}
+	}
+}
+
+func pruneExpired(entries map[string]*Entry) {
+	for key, entry := range entries {
 		if entry.isExpired() {
-			delete(s.data.Entries, key)
+			delete(entries, key)
 		}
 	}
 }
