@@ -202,13 +202,19 @@ func testNewSessionSurvivesRestart(t *testing.T, postgres bool) {
 	a := startAgentd(t, llm, agentdOpts{Postgres: postgres})
 	id := a.createSession(agentproto.SessionConfig{Source: "web"})
 	a.restart()
-	if !postgres {
-		knownBug(t, "file-mode agentd only persists a session after its first turn")
-	}
+	found := false
 	for _, s := range a.sessions() {
-		if s.ID == id {
-			return
-		}
+		found = found || s.ID == id
 	}
-	t.Errorf("empty session %s is gone after restart", id)
+	if !found {
+		t.Fatalf("empty session %s is gone after restart", id)
+	}
+	// It is usable, not just listed.
+	llm.Script(fakellm.Reply{Content: "Still here."})
+	c := a.dial(id)
+	c.send("are you there?")
+	if tr := c.untilDone(nil); tr.Done.FullContent != "Still here." {
+		t.Errorf("reply after restart = %q (errors %v)", tr.Done.FullContent, tr.errors())
+	}
+	requireNoUnmatched(t, llm)
 }

@@ -5,6 +5,14 @@ AGENTS.md) and add an entry at the end. Newest entry first. Keep each entry
 short: what changed, what was verified and how, what is left or broken, and
 the next step you'd take. Don't paste logs; link the commit, PR or test.
 
+## 2026-12-11 · save new sessions in file mode
+
+- File-backed agentd now writes a session's file when the session is
+  created, so a session that is created but not used before a restart
+  survives it (Postgres mode already saved on create).
+- Verified by `TestAgentd_NewSessionSurvivesRestart` (file and Postgres), no
+  longer a known bug; it now also checks the restored session answers.
+
 ## 2026-12-11 · e2e harness, feature list, startup routine
 
 - Added `e2e/`: a scripted OpenAI-compatible fake model (`e2e/fakellm`) and
