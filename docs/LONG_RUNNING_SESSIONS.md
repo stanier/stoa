@@ -70,6 +70,21 @@ The first call after a compaction also gets a hand-off in the
 `<session-state>` note: the conversation was just compacted, and the task list
 is authoritative over the summary.
 
+Auto-compaction also runs between the steps of a turn, not only when the turn
+ends, so a turn with a large step budget doesn't outgrow the context window
+before it finishes. After each tool result agentd adds the last call's input
+and output tokens and the result's size; past `compaction.compact_threshold`
+it compacts before the next call (estimating from the history when the
+provider reports no token counts).
+
+The summarizer's prompt (`internal/prompts/defaults/compaction.txt`, and
+`compaction.DefaultSummaryPrompt` where no prompt registry is set up, as in
+agentd and `/compact`) asks for what an agent needs to carry on: the user's
+request and limits, decisions and dead ends, the state of the work and the next
+step, exact names and values, and open errors. It is told to carry an earlier
+summary forward and not to copy the task list. Its transcript labels earlier
+summaries and tool results by name and leaves out the compaction markers.
+
 ## Clearing old tool results
 
 Most of a long session's history is old tool output the model has already

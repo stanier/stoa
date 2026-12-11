@@ -399,6 +399,58 @@ func TestCompaction_HandsOffTaskList(t *testing.T) {
 // continue works when the history ends with a tool result, whether it is
 // stored as a user message or as a tool message, and not after the model's
 // reply.
+// A turn that outgrows the compaction threshold is compacted between steps,
+// not only when it ends, and the next call gets the summary and hand-off.
+func TestCompaction_BetweenSteps(t *testing.T) {
+	s := newTestServer(t)
+	s.cfg.Compaction = config.CompactionConfig{Enabled: true, CompactThreshold: 500, MaxTokens: 1000, KeepRecent: 2}
+	llmc := &longRunLLM{reply: func(n int) llm.StreamChunk {
+		if n < 2 {
+			c := toolCall(n, `{"action":"log","text":"step done"}`)
+			c.InputTokens = 400 * (n + 1) // 400, then 800: over the threshold
+			return c
+		}
+		return llm.StreamChunk{Content: "finished", InputTokens: 100}
+	}}
+	s.llmClient = llmc
+	sess := seedSession(s, "midturn")
+	for i := 0; i < 4; i++ {
+		sess.messages = append(sess.messages, chat.NewUserMessage(strings.Repeat("x", 200)), chat.NewAssistantMessage("ok"))
+	}
+
+	send, events := collectEvents()
+	if _, _, _, _, err := handleMessage(s, sess, userTurn{Content: "keep going"}, send); err != nil {
+		t.Fatal(err)
+	}
+	if n := llmc.callCount(); n != 3 {
+		t.Fatalf("got %d LLM calls, want 3", n)
+	}
+	compactions := 0
+	for _, e := range events() {
+		if e.Type == agentproto.EventTypeCompaction {
+			compactions++
+		}
+	}
+	if compactions != 1 {
+		t.Errorf("got %d compaction events, want 1 (after the second step)", compactions)
+	}
+	var second, third strings.Builder
+	for _, m := range llmc.call(1) {
+		second.WriteString(m.Content + "\n")
+	}
+	for _, m := range llmc.call(2) {
+		third.WriteString(m.Content + "\n")
+	}
+	if strings.Contains(second.String(), "the earlier work was about the widget") {
+		t.Error("compacted before the threshold was passed")
+	}
+	for _, want := range []string{"the earlier work was about the widget", "just compacted", "step done"} {
+		if !strings.Contains(third.String(), want) {
+			t.Errorf("call after mid-turn compaction missing %q:\n%s", want, third.String())
+		}
+	}
+}
+
 func TestContinueTurn_WhatCanBeContinued(t *testing.T) {
 	s := newTestServer(t)
 	s.llmClient = &longRunLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "ok"} }}

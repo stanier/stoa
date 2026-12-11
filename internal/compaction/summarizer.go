@@ -10,6 +10,20 @@ import (
 	"github.com/stanier/stoa/internal/prompts"
 )
 
+// DefaultSummaryPrompt is the summarizer's system prompt when no prompt
+// registry is configured (agentd, /compact). It matches the embedded
+// "compaction" prompt; a test keeps the two in step.
+const DefaultSummaryPrompt = "You are a conversation summarizer. Write a summary of the following conversation that lets the assistant carry on with the work without the original messages. The summary replaces them, so anything left out is lost.\n\n" +
+	"Keep:\n" +
+	"- What the user asked for, in their own words where the wording matters, and any limits or preferences they set\n" +
+	"- Decisions made and why, and approaches that were tried and ruled out\n" +
+	"- The current state of the work: what is finished, what is in progress, and the next step\n" +
+	"- Exact names the work depends on: files, functions, commands, URLs, ids, settings and values\n" +
+	"- Errors met and how they were fixed, and problems still open\n" +
+	"- Conclusions drawn from tool results, rather than the raw output\n\n" +
+	"If the conversation starts with an earlier summary, carry forward what in it still matters. Leave out pleasantries, repeated attempts and tool output that led nowhere. A task list or progress log kept by the session is preserved separately, so there is no need to copy it.\n\n" +
+	"Use short sections and bullet points."
+
 // DefaultCompactor implements Compactor using LLM-based summarization
 type DefaultCompactor struct {
 	client           llm.Client
@@ -126,7 +140,19 @@ func (c *DefaultCompactor) summarize(ctx context.Context, messages []chat.Messag
 	// Build conversation text
 	var sb strings.Builder
 	for _, msg := range messages {
-		sb.WriteString(fmt.Sprintf("%s: %s\n\n", msg.Role, msg.Content))
+		switch {
+		case chat.IsCompactionNotice(msg):
+			// Display markers say nothing about the work.
+			continue
+		case msg.Role == chat.RoleSummary:
+			sb.WriteString("earlier summary: ")
+		case msg.Role == chat.RoleTool && msg.ToolName != "":
+			fmt.Fprintf(&sb, "tool result (%s): ", msg.ToolName)
+		default:
+			fmt.Fprintf(&sb, "%s: ", msg.Role)
+		}
+		sb.WriteString(msg.Content)
+		sb.WriteString("\n\n")
 		for _, c := range msg.ToolCalls {
 			fmt.Fprintf(&sb, "%s called tool %s: %s\n\n", msg.Role, c.Name, c.Input)
 		}
@@ -141,11 +167,11 @@ func (c *DefaultCompactor) summarize(ctx context.Context, messages []chat.Messag
 			systemPrompt = rendered
 		} else {
 			// Fallback to default if rendering fails
-			systemPrompt = "You are a conversation summarizer. Create a concise but comprehensive summary of the following conversation, preserving key information, decisions, and context."
+			systemPrompt = DefaultSummaryPrompt
 		}
 	} else {
 		// Fallback to hardcoded default if no registry
-		systemPrompt = "You are a conversation summarizer. Create a concise but comprehensive summary of the following conversation, preserving key information, decisions, and context."
+		systemPrompt = DefaultSummaryPrompt
 	}
 
 	summaryPrompt := []chat.Message{
