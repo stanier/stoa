@@ -242,6 +242,22 @@
       ]
     },
     {
+      "id": "agentd.cancel",
+      "category": "agent loop",
+      "description": "A cancel message stops the running turn; the history is kept and continue finishes the turn.",
+      "steps": [
+        "Script a model reply that takes a minute",
+        "Send a message, then cancel once the model is called",
+        "See an error starting 'turn cancelled', then done",
+        "Send continue: the model gets the user's message and the turn finishes",
+        "Send the next message as soon as done arrives: it is not refused"
+      ],
+      "passes": true,
+      "verified_by": [
+        "TestAgentd_CancelThenContinue"
+      ]
+    },
+    {
       "id": "agentd.task-list",
       "category": "agent loop",
       "description": "The task_list tool keeps a goal, tasks and progress notes with the session; agentd shows them to the model on every call and they survive a restart (file and Postgres).",

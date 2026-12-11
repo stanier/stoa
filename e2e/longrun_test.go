@@ -5,6 +5,7 @@ package e2e
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stanier/stoa/e2e/fakellm"
 	"github.com/stanier/stoa/internal/agentproto"
@@ -128,6 +129,52 @@ func TestAgentd_CompactionBetweenStepsHandsOff(t *testing.T) {
 		reqs := llm.Requests()
 		t.Fatalf("reply = %q; the call after compaction lacked the hand-off. Last request:\n%s",
 			tr.Done.FullContent, strings.Join(reqs[len(reqs)-1].Roles(), ","))
+	}
+	requireNoUnmatched(t, llm)
+}
+
+// A cancel stops the turn while the model is still answering; the user's
+// message is kept, so continue finishes the turn. The next message, sent the
+// moment done arrives, is not refused as busy.
+func TestAgentd_CancelThenContinue(t *testing.T) {
+	llm := fakellm.New()
+	defer llm.Close()
+	a := startAgentd(t, llm, agentdOpts{})
+
+	llm.Script(fakellm.Reply{Match: streaming, Content: "too late", Delay: time.Minute})
+	id := a.createSession(agentproto.SessionConfig{})
+	c := a.dial(id)
+	c.send("write the report")
+	deadline := time.Now().Add(10 * time.Second)
+	for len(llm.Requests()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the model was never called")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	c.sendRaw(agentproto.ClientMessage{Type: agentproto.MessageTypeCancel})
+	tr := c.untilDone(nil)
+	if errs := tr.errors(); len(errs) != 1 || !strings.HasPrefix(errs[0], "turn cancelled") {
+		t.Fatalf("cancelled turn errors = %v", errs)
+	}
+	if strings.Contains(tr.Done.FullContent, "too late") {
+		t.Fatalf("cancelled turn still replied: %q", tr.Done.FullContent)
+	}
+
+	llm.Script(fakellm.Reply{
+		Match:   func(r fakellm.Request) bool { return r.Stream && r.Contains("write the report") },
+		Content: "Report written.",
+	})
+	c.sendRaw(agentproto.ClientMessage{Type: agentproto.MessageTypeContinue})
+	tr = c.untilDone(nil)
+	if tr.Done.FullContent != "Report written." {
+		t.Fatalf("continued reply = %q (errors %v)", tr.Done.FullContent, tr.errors())
+	}
+
+	llm.Script(fakellm.Reply{Match: streaming, Content: "Sure."})
+	c.send("thanks")
+	if tr := c.untilDone(nil); len(tr.errors()) > 0 || tr.Done.FullContent != "Sure." {
+		t.Fatalf("next message: reply %q, errors %v", tr.Done.FullContent, tr.errors())
 	}
 	requireNoUnmatched(t, llm)
 }

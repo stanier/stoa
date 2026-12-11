@@ -68,7 +68,7 @@ checks the file is well formed and that every named test exists.
 
 ### Long-running sessions
 
-`longrun_test.go` covers the step budget and `continue`, the `task_list` tool
+`longrun_test.go` covers the step budget and `continue`, `cancel`, the `task_list` tool
 across a restart, and compaction between steps with its hand-off (see
 docs/LONG_RUNNING_SESSIONS.md). When the task list is in use, or few steps are
 left, agentd ends each request with a `<session-state>` user message, so

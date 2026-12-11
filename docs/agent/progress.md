@@ -10,6 +10,9 @@ the next step you'd take. Don't paste logs; link the commit, PR or test.
 - `e2e/longrun_test.go` checks the step budget and continue, the task list
   across a restart (file and Postgres), and compaction between steps with the
   hand-off. All green on #15 merged with #18.
+- `cancel` now stops a running turn (it was ignored, as noted below);
+  `TestAgentd_CancelThenContinue` and `agentd.cancel` cover it, including a
+  message sent the moment `done` arrives, which agentd used to refuse as busy.
 - Bug 2 below (summary never reaches the model) is fixed by #15; its
   `knownBug` call is gone and `compaction.summary-in-context` passes.
 - Note for scripting: when the task list is in use, or few steps are left,
