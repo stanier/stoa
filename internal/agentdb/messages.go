@@ -2,6 +2,7 @@ package agentdb
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -17,15 +18,19 @@ func (d *DB) InsertMessages(ctx context.Context, sessionID string, msgs []chat.M
 	}
 	const q = `
 		INSERT INTO agentd_messages
-		  (session_id, seq, role, content, thinking, tool_name, tool_use_id, tool_success)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		  (session_id, seq, role, content, thinking, tool_name, tool_use_id, tool_success, parts)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 		ON CONFLICT (session_id, seq) DO NOTHING`
 	batch := &pgx.Batch{}
 	for i, m := range msgs {
+		parts, err := encodeParts(m)
+		if err != nil {
+			return fmt.Errorf("agentdb: encode parts seq %d: %w", seqStart+i, err)
+		}
 		batch.Queue(q,
 			sessionID, seqStart+i,
 			string(m.Role), m.Content, m.Thinking,
-			m.ToolName, m.ToolUseID, m.ToolSuccess,
+			m.ToolName, m.ToolUseID, m.ToolSuccess, parts,
 		)
 	}
 	br := d.pool.SendBatch(ctx, batch)
@@ -41,7 +46,7 @@ func (d *DB) InsertMessages(ctx context.Context, sessionID string, msgs []chat.M
 // GetMessages returns all non-system messages for a session in seq order.
 func (d *DB) GetMessages(ctx context.Context, sessionID string) ([]chat.Message, error) {
 	const q = `
-		SELECT role, content, thinking, tool_name, tool_use_id, tool_success, created_at
+		SELECT role, content, thinking, tool_name, tool_use_id, tool_success, parts, created_at
 		FROM agentd_messages
 		WHERE session_id=$1
 		ORDER BY seq ASC`
@@ -55,10 +60,14 @@ func (d *DB) GetMessages(ctx context.Context, sessionID string) ([]chat.Message,
 	for rows.Next() {
 		var m chat.Message
 		var role string
-		if err := rows.Scan(&role, &m.Content, &m.Thinking, &m.ToolName, &m.ToolUseID, &m.ToolSuccess, &m.Timestamp); err != nil {
+		var parts []byte
+		if err := rows.Scan(&role, &m.Content, &m.Thinking, &m.ToolName, &m.ToolUseID, &m.ToolSuccess, &parts, &m.Timestamp); err != nil {
 			return nil, fmt.Errorf("agentdb: scan message: %w", err)
 		}
 		m.Role = chat.Role(role)
+		if err := decodeParts(&m, parts); err != nil {
+			return nil, fmt.Errorf("agentdb: decode parts: %w", err)
+		}
 		msgs = append(msgs, m)
 	}
 	return msgs, rows.Err()
@@ -81,4 +90,26 @@ func (d *DB) MessageCount(ctx context.Context, sessionID string) (int, error) {
 		`SELECT COUNT(*) FROM agentd_messages WHERE session_id=$1`, sessionID,
 	).Scan(&count)
 	return count, err
+}
+
+// encodeParts returns the JSON for a message's parts column: image references
+// and audio transcripts, never inline image or audio data.
+func encodeParts(m chat.Message) ([]byte, error) {
+	parts := chat.PartsForStorage(m)
+	if len(parts) == 0 {
+		return []byte("[]"), nil
+	}
+	return json.Marshal(parts)
+}
+
+func decodeParts(m *chat.Message, raw []byte) error {
+	if len(raw) == 0 || string(raw) == "[]" {
+		return nil
+	}
+	var parts []chat.MessagePart
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return err
+	}
+	chat.ApplyStoredParts(m, parts)
+	return nil
 }

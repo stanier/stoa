@@ -32,15 +32,30 @@ type AttachmentRef struct {
 type ImagePart struct {
 	URL    string `json:"url"`
 	Detail string `json:"detail,omitempty"`
+	// The upload the image came from, when it came from one. agentd stores
+	// this reference with the message instead of the base64 data.
+	AttachmentID string `json:"attachment_id,omitempty"`
+	Name         string `json:"name,omitempty"`
+	MimeType     string `json:"mime_type,omitempty"`
+}
+
+// AudioAttachment is an audio file attached to a message, resolved by webd.
+// agentd transcribes it and keeps only the transcript; the audio is dropped
+// once the message is handled, and webd deletes the upload after reading it.
+type AudioAttachment struct {
+	Name     string `json:"name,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+	Data     string `json:"data"` // base64
 }
 
 // SendMessagePayload carries a user message to be processed by the session.
 // Attachments holds raw upload refs from the browser; ImageParts holds resolved
 // image content injected by webd before the frame is forwarded to agentd.
 type SendMessagePayload struct {
-	Content     string          `json:"content"`
-	Attachments []AttachmentRef `json:"attachments,omitempty"`
-	ImageParts  []ImagePart     `json:"image_parts,omitempty"`
+	Content     string            `json:"content"`
+	Attachments []AttachmentRef   `json:"attachments,omitempty"`
+	ImageParts  []ImagePart       `json:"image_parts,omitempty"`
+	Audio       []AudioAttachment `json:"audio,omitempty"`
 }
 
 // PermResponsePayload carries the client's approval/denial of a permission request.

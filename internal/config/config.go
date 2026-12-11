@@ -39,6 +39,9 @@ type Config struct {
 
 	Gateway GatewayConfig `mapstructure:"gateway"`
 
+	// Speech models for transcription and text-to-speech (agentd).
+	Speech SpeechConfig `mapstructure:"speech"`
+
 	// Runtime flags (not from config file)
 	EnableConnectorsFlag bool   // Set by --enable-connectors flag
 	LoadedFrom           string // Path of the config file that was loaded; empty if none found

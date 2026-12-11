@@ -10,6 +10,20 @@ type Role string
 type ImagePart struct {
 	URL    string // https:// URL or data: URI
 	Detail string // "" | "auto" | "low" | "high"
+	// AttachmentID is the signed upload ref the image came from, when it came
+	// from an upload. Persisted messages keep the ref, never the base64 data.
+	AttachmentID string `json:"attachment_id,omitempty"`
+	Name         string `json:"name,omitempty"`
+	MimeType     string `json:"mime_type,omitempty"`
+}
+
+// AudioTranscript records an audio attachment that was transcribed. Stoa
+// keeps the transcript only; the audio itself is used in flight and dropped.
+type AudioTranscript struct {
+	Name       string  `json:"name,omitempty"`
+	MimeType   string  `json:"mime_type,omitempty"`
+	Seconds    float64 `json:"seconds,omitempty"`
+	Transcript string  `json:"transcript"`
 }
 
 // AudioPart carries one audio content part of a user message (OpenAI's
@@ -46,6 +60,9 @@ type Message struct {
 	// Audio content parts (user messages only), forwarded in flight and
 	// never persisted (json:"-" keeps them out of file-mode session saves).
 	AudioParts []AudioPart `json:"-"`
+	// Transcripts of audio attachments on this message (user messages only).
+	// The transcript text is also in Content so every model can read it.
+	Transcripts []AudioTranscript `json:"transcripts,omitempty"`
 }
 
 func NewMessage(role Role, content string) Message {

@@ -173,6 +173,9 @@ type UsageSummary struct {
 	DailyOutputLimit   *int64 `json:"daily_output_limit"`
 	MonthlyInputLimit  *int64 `json:"monthly_input_limit"`
 	MonthlyOutputLimit *int64 `json:"monthly_output_limit"`
+	// Units holds usage in units other than tokens (audio seconds, speech
+	// characters) with their limits; omitted when there is none.
+	Units []UnitUsage `json:"units,omitempty"`
 }
 
 // GetUsageSummary returns today's and this month's token usage plus budget limits for a user.
@@ -216,6 +219,11 @@ func (db *DB) GetUsageSummary(ctx context.Context, userID string) (UsageSummary,
 		return s, fmt.Errorf("agentdb: usage summary budget: %w", scanErr)
 	}
 
+	units, err := db.GetUnitUsage(ctx, userID)
+	if err != nil {
+		return s, err
+	}
+	s.Units = units
 	return s, nil
 }
 
