@@ -73,6 +73,10 @@ func runAgenticLoop(
 	if mcp.CallerUser(ctx) == "" && sess.userID != "" {
 		ctx = mcp.WithCallerUser(ctx, sess.userID)
 	}
+
+	// A client's "cancel" stops this loop (see cancel.go).
+	ctx, finishTurn := trackTurn(ctx, sess)
+	defer finishTurn()
 	var (
 		finalResponse  string
 		finalThinkingB strings.Builder

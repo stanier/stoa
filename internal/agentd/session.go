@@ -175,6 +175,13 @@ type Session struct {
 	// is replaced.
 	toolResultsCleared int
 
+	// Turn cancel (see cancel.go). turnCancels holds the cancel func of each
+	// agentic loop running on this session; cancelRequested is set when a
+	// client cancelled the current turn.
+	turnCancels     map[int]context.CancelFunc
+	nextTurnID      int
+	cancelRequested bool
+
 	mu sync.Mutex
 }
 
