@@ -85,6 +85,10 @@ conversation. agentd and the standalone TUI now send it as a user message
 that starts `[Summary of the earlier conversation, which was compacted]`
 (`chat.ForModel`), and leave out the short on-screen compaction notices.
 
+The `compaction` event agentd sends after an auto-compaction now carries the
+message counts and the summary (it used to be empty), so the web UI's notice
+shows real numbers and the TUI shows the notice at all.
+
 The first call after a compaction also gets a hand-off in the
 `<session-state>` note: the conversation was just compacted, and the task list
 is authoritative over the summary.
