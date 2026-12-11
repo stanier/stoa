@@ -191,7 +191,7 @@ func (c *GeminiClient) buildRequest(ctx context.Context, messages []chat.Message
 		}
 	}
 
-	for _, msg := range messages {
+	for _, msg := range chat.NormalizeToolHistory(messages) {
 		switch msg.Role {
 		case chat.RoleSystem:
 			req.SystemInstruction = &geminiContent{
@@ -203,9 +203,19 @@ func (c *GeminiClient) buildRequest(ctx context.Context, messages []chat.Message
 				Parts: []geminiPart{{Text: msg.Content}},
 			})
 		case chat.RoleAssistant:
+			var parts []geminiPart
+			if msg.Content != "" || len(msg.ToolCalls) == 0 {
+				parts = append(parts, geminiPart{Text: msg.Content})
+			}
+			for _, c := range msg.ToolCalls {
+				args, _ := toolInputObject(c.Input).(map[string]any)
+				parts = append(parts, geminiPart{
+					FunctionCall: &geminiFunctionCall{Name: c.Name, Args: args},
+				})
+			}
 			req.Contents = append(req.Contents, geminiContent{
 				Role:  "model",
-				Parts: []geminiPart{{Text: msg.Content}},
+				Parts: parts,
 			})
 		case chat.RoleTool:
 			// Tool results go as user-role functionResponse parts
@@ -225,6 +235,18 @@ func (c *GeminiClient) buildRequest(ctx context.Context, messages []chat.Message
 			})
 		}
 	}
+
+	// Parallel tool results arrive as one RoleTool message each; Gemini
+	// expects them as parts of a single turn.
+	merged := req.Contents[:0]
+	for _, c := range req.Contents {
+		if n := len(merged); n > 0 && merged[n-1].Role == c.Role {
+			merged[n-1].Parts = append(merged[n-1].Parts, c.Parts...)
+			continue
+		}
+		merged = append(merged, c)
+	}
+	req.Contents = merged
 
 	if len(tools) > 0 {
 		decls := make([]geminiFunctionDecl, len(tools))

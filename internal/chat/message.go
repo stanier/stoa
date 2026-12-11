@@ -36,6 +36,10 @@ type Message struct {
 	Content   string
 	Thinking  string    `json:"thinking,omitempty"`
 	Timestamp time.Time `json:"CreatedAt,omitempty"`
+	// ToolCalls are the tool calls the model made in this turn (assistant
+	// messages only). Each call is answered by a RoleTool message whose
+	// ToolUseID matches the call's ID.
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 	// Tool-specific metadata
 	ToolName    string // Name of the tool (for RoleTool messages)
 	ToolUseID   string // Tool use ID (for RoleTool messages)
