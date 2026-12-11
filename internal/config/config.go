@@ -225,6 +225,9 @@ type LLMProviderConfig struct {
 	Stop                 []string `mapstructure:"stop"`
 	EnableThinking       *bool    `mapstructure:"enable_thinking"`        // Anthropic native; OpenAI passed as extra body fields
 	ThinkingBudgetTokens *int     `mapstructure:"thinking_budget_tokens"` // Anthropic native; OpenAI passed as extra body fields
+	// PromptCaching marks prompt cache breakpoints (tools, system prompt and
+	// the latest message) on Anthropic requests. Default: on. Anthropic only.
+	PromptCaching *bool `mapstructure:"prompt_caching"`
 
 	// ModelCapabilities declares non-chat capabilities per model ID, e.g.
 	//   model_capabilities: { "LFM3-Omni-2B": [voice], "d1": [decision] }
