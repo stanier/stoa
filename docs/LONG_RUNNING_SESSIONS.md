@@ -28,6 +28,25 @@ the WebSocket and with the embedded server alike).
 `continue` is refused when the last message in the history is the assistant's
 (there is nothing to continue), or while another turn is running.
 
+## Stopping a turn
+
+A client can send `{"type": "cancel"}` to stop the turn running on its session
+(including a turn started by a sub-agent's result). The current LLM call or
+tool is cancelled through its context, the turn ends with an error event
+`turn cancelled; send continue to pick it up again`, then `done`. The history
+is kept as it stands, so `continue` resumes from the user's message or the
+last tool result. Sub-agents the turn spawned keep running under their own
+`agentd.turn_timeout`. A `cancel` with no turn running does nothing.
+
+The web UI shows a Stop button while a turn it started is running, and a
+"Stopped" notice with a Continue button afterwards. In the TUI, the first
+Ctrl+C while a reply is streaming sends `cancel` (a second Ctrl+C still quits)
+and `/continue` resumes.
+
+agentd now frees a connection's turn slot before it sends `done`, so a client
+that sends its next message as soon as it sees `done` is no longer told "a
+message is already being processed".
+
 ## The task_list tool
 
 Every session gets a built-in `task_list` tool unless `agentd.disable_task_list`
@@ -97,5 +116,9 @@ summaries and tool results by name and leaves out the compaction markers.
   `done`. Send `continue` and expect the next call's last message to hold
   a `<session-state>` note that says the previous turn stopped at its budget,
   and `task_list` among the offered tools.
+- For cancel, use a fake client whose first call waits for its context (see
+  `stuckLLM` in `internal/agentd/cancel_test.go`), send `cancel`, expect an
+  error event starting `turn cancelled`, then `done`; `continue` then finishes
+  the turn with the user's message still in the history.
 - By hand, set `agentd.max_steps: 3` and ask for something that takes several
   tool calls; the web UI shows the Continue button.

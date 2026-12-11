@@ -108,6 +108,7 @@
   let connected     = $state(false)
   let error         = $state(null)
   let permRequest   = $state(null)
+  let turnRunning   = $state(false)  // agentd is working on a turn this page started
   let pendingFiles  = $state([])
   let uploading     = $state(false)
   let fileInput     = null
@@ -261,7 +262,7 @@
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     ws = new WebSocket(`${proto}://${location.host}/ws/${sessionId}`)
     ws.onopen  = () => { connected = true; error = null }
-    ws.onclose = () => { connected = false }
+    ws.onclose = () => { connected = false; turnRunning = false }
     ws.onerror = () => { error = 'Connection lost — reload to reconnect.' }
     ws.onmessage = ({ data }) => {
       try { handleEvent(JSON.parse(data)) } catch {}
@@ -300,6 +301,7 @@
           last.streaming = false
           messages = messages
         }
+        turnRunning = false
         scrollToBottom()
         break
       }
@@ -399,6 +401,12 @@
       }
 
       case 'error': {
+        if (ev.error?.message?.startsWith('turn cancelled')) {
+          // Stopped from this page; offer to pick the turn up again.
+          messages = [...messages, { kind: 'cancelled', continued: false }]
+          scrollToBottom()
+          break
+        }
         error = ev.error?.message ?? 'Unknown error'
         if (ev.error?.fatal) { connected = false; onSessionEnd?.() }
         break
@@ -473,6 +481,7 @@
     messages = [...messages, { kind: 'user', content: text || '', attachments: sentAttachments.map(f => ({ name: f.name, attachmentId: f.attachmentId, path: f.path, size: fmtSize(f.size) })) }]
     scrollToBottom()
     ws.send(JSON.stringify({ type: 'send_message', send_message: payload }))
+    turnRunning = true
     onSessionEnd?.()
   }
 
@@ -485,6 +494,14 @@
     msg.continued = true
     messages = messages
     ws.send(JSON.stringify({ type: 'continue' }))
+    turnRunning = true
+  }
+
+  // stopTurn cancels the turn agentd is working on. The history is kept, so
+  // Continue picks it up again.
+  function stopTurn() {
+    if (!connected || !turnRunning) return
+    ws.send(JSON.stringify({ type: 'cancel' }))
   }
 
   function respondPerm(approved) {
@@ -888,6 +905,12 @@
   }
   button.send:hover:not(:disabled) { background: var(--accent-light); }
   button.send:disabled { opacity: 0.4; cursor: not-allowed; }
+  button.stop {
+    background: none; color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+    padding: 0 1rem; font-size: 0.9rem; cursor: pointer; align-self: flex-end; height: 42px;
+  }
+  button.stop:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  button.stop:disabled { opacity: 0.4; cursor: not-allowed; }
 
   button.attach.mic.active { color: var(--bg); background: var(--accent); border-color: var(--accent); }
   .voice-mark { font-size: 0.75rem; opacity: 0.7; margin-right: 0.3rem; }
@@ -1044,6 +1067,18 @@
           </div>
         </div>
 
+      {:else if msg.kind === 'cancelled'}
+        <div class="msg-compaction">
+          <div class="compaction-notice step-budget-notice">
+            Stopped
+            {#if msg.continued}
+              · continuing
+            {:else}
+              <button class="continue-btn" onclick={() => continueTurn(msg)} disabled={!connected}>Continue</button>
+            {/if}
+          </div>
+        </div>
+
       {:else if msg.kind === 'compaction'}
         <div class="msg-compaction">
           <div class="compaction-notice">
@@ -1122,6 +1157,11 @@
         onclick={() => { voiceOn = !voiceOn }}
         title={voiceOn ? 'End voice mode' : 'Talk to this model (voice mode)'}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>
+      </button>
+    {/if}
+    {#if turnRunning}
+      <button class="stop" onclick={stopTurn} disabled={!connected} title="Stop this turn (Continue picks it up again)">
+        Stop
       </button>
     {/if}
     <button class="send" onclick={send}

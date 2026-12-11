@@ -688,7 +688,10 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 					return
 				}
 				go func(r subAgentResult) {
-					defer func() { <-agentSem }()
+					// Free the slot before "done" so a client that sends its next
+					// message as soon as it sees "done" is not told to wait.
+					release := releaseOnce(agentSem)
+					defer release()
 					label := "completed"
 					if r.isError {
 						label = "error"
@@ -704,12 +707,13 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 					sess.mu.Lock()
 					sess.totalOutputTokens += outputTokens
 					sess.mu.Unlock()
-					if err != nil {
+					if err = turnError(sess, err); err != nil {
 						sendEvent(agentproto.Event{
 							Type:  agentproto.EventTypeError,
 							Error: &agentproto.ErrorEvent{Message: err.Error()},
 						})
 					}
+					release()
 					sendEvent(agentproto.Event{
 						Type: agentproto.EventTypeDone,
 						Done: &agentproto.DoneEvent{
@@ -858,17 +862,21 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 			// Run the agentic loop in a goroutine so the read loop can still
 			// process "perm_response" messages while the loop is executing.
 			go func() {
-				defer func() { <-agentSem }()
+				// Free the slot before "done" so a client that sends its next
+				// message as soon as it sees "done" is not told to wait.
+				release := releaseOnce(agentSem)
+				defer release()
 				finalContent, finalThinking, inputTokens, outputTokens, err := handleMessage(s, sess, content, imageParts, sendEvent)
 				sess.mu.Lock()
 				sess.totalOutputTokens += outputTokens
 				sess.mu.Unlock()
-				if err != nil {
+				if err = turnError(sess, err); err != nil {
 					sendEvent(agentproto.Event{
 						Type:  agentproto.EventTypeError,
 						Error: &agentproto.ErrorEvent{Message: err.Error()},
 					})
 				}
+				release()
 				sendEvent(agentproto.Event{
 					Type: agentproto.EventTypeDone,
 					Done: &agentproto.DoneEvent{
@@ -893,17 +901,21 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 				continue
 			}
 			go func() {
-				defer func() { <-agentSem }()
+				// Free the slot before "done" so a client that sends its next
+				// message as soon as it sees "done" is not told to wait.
+				release := releaseOnce(agentSem)
+				defer release()
 				finalContent, finalThinking, inputTokens, outputTokens, err := continueTurn(s, sess, sendEvent)
 				sess.mu.Lock()
 				sess.totalOutputTokens += outputTokens
 				sess.mu.Unlock()
-				if err != nil {
+				if err = turnError(sess, err); err != nil {
 					sendEvent(agentproto.Event{
 						Type:  agentproto.EventTypeError,
 						Error: &agentproto.ErrorEvent{Message: err.Error()},
 					})
 				}
+				release()
 				sendEvent(agentproto.Event{
 					Type: agentproto.EventTypeDone,
 					Done: &agentproto.DoneEvent{
@@ -914,6 +926,12 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 					},
 				})
 			}()
+
+		case agentproto.MessageTypeCancel:
+			// Stop the running turn; its goroutine reports the cancel.
+			if !cancelTurn(sess) {
+				logging.Debugf("agentd: cancel with no turn running (session %s)", sess.id)
+			}
 
 		case agentproto.MessageTypePermResponse:
 			if msg.PermResponse == nil {
