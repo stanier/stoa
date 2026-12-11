@@ -96,6 +96,7 @@ func (m Model) handleAgentEvent(e agentproto.Event) (Model, tea.Cmd) {
 		m.streamingMsgIndex = -1
 		m.currentStreamMsg = m.currentStreamMsg[:0]
 		m.currentThinking = m.currentThinking[:0]
+		m.snapshotStableMessages() // drops it
 		m.updateViewport()
 		return m, m.updateTokenCountAsync()
 
@@ -130,6 +131,7 @@ func (m Model) handleAgentEvent(e agentproto.Event) (Model, tea.Cmd) {
 		m.streamingMsgIndex = len(m.messages) - 1
 		m.currentStreamMsg = m.currentStreamMsg[:0]
 		m.currentThinking = m.currentThinking[:0]
+		m.snapshotStableMessages()
 		m.updateViewport()
 		return m, waitForEvent(m.conn.Events())
 
@@ -222,6 +224,7 @@ func (m Model) startAgentDTurn(msg agentproto.ClientMessage) (Model, tea.Cmd) {
 	m.isStreaming = true
 	m.currentStreamMsg = m.currentStreamMsg[:0]
 	m.currentThinking = m.currentThinking[:0]
+	m.snapshotStableMessages()
 	m.updateViewport()
 
 	conn := m.conn

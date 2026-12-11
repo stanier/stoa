@@ -74,19 +74,34 @@ func (m Model) View() string {
 
 // renderConversationMessages renders a list of messages (extracted for reuse)
 func (m *Model) renderConversationMessages(messages []chat.Message, isMainChat bool) string {
+	return m.renderMessagesFrom(messages, 0, false, isMainChat)
+}
+
+// renderMessagesFrom renders messages, which start at index first of
+// m.messages when inMain is set (so the streaming spinner and expanded tool
+// results apply to the right message). trackZones rebuilds the click zones.
+func (m *Model) renderMessagesFrom(messages []chat.Message, first int, inMain, trackZones bool) string {
+	isMainChat := trackZones
 	var b strings.Builder
 	currentY := 0
 
 	// Clear and rebuild click zones for tool results
 	if isMainChat {
-		m.toolResultClickZones = make(map[int]ClickZone)
+		if m.toolResultClickZones == nil {
+			m.toolResultClickZones = make(map[int]ClickZone)
+		}
+		clear(m.toolResultClickZones)
 	}
 
-	for i, msg := range messages {
+	for j, msg := range messages {
+		i := j
+		if inMain || isMainChat {
+			i = first + j
+		}
 		// For click zones, include the separator line in the startY
 		startY := currentY
 
-		if i > 0 {
+		if j > 0 {
 			b.WriteString("\n")
 			currentY++
 		}
@@ -100,7 +115,7 @@ func (m *Model) renderConversationMessages(messages []chat.Message, isMainChat b
 
 		case chat.RoleAssistant:
 			prefix := assistantMessageStyle.Render("Assistant:")
-			if isMainChat && m.isStreaming && i == m.streamingMsgIndex {
+			if (inMain || isMainChat) && m.isStreaming && i == m.streamingMsgIndex {
 				prefix = assistantMessageStyle.Render("Assistant:") + " " + m.spinner.View()
 			}
 			b.WriteString(prefix)
@@ -175,7 +190,7 @@ func (m *Model) renderSingleMessage(idx int) string {
 	if idx < 0 || idx >= len(m.messages) {
 		return ""
 	}
-	single := m.renderConversationMessages(m.messages[idx:idx+1], false)
+	single := m.renderMessagesFrom(m.messages[idx:idx+1], idx, true, false)
 	if idx > 0 {
 		return "\n" + single
 	}
