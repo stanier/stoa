@@ -191,7 +191,9 @@ func TestAgentd_SubAgent(t *testing.T) {
 	llm.Script(
 		fakellm.Reply{Match: isChild, Content: "Mars has two moons: Phobos and Deimos."},
 		fakellm.Reply{Match: parent(notRevealed("spawn_agent")), ToolCalls: []fakellm.ToolCall{{Name: "list_tools"}}},
-		fakellm.Reply{Match: parent(func(r fakellm.Request) bool { return r.HasTool("spawn_agent") && !r.Contains("[Tool result for spawn_agent]") }),
+		fakellm.Reply{Match: parent(func(r fakellm.Request) bool {
+			return r.HasTool("spawn_agent") && !r.Contains("[Tool result for spawn_agent]")
+		}),
 			ToolCalls: []fakellm.ToolCall{{Name: "spawn_agent", Arguments: `{"task":"count the moons of Mars"}`}}},
 		fakellm.Reply{Match: parent(func(r fakellm.Request) bool {
 			return r.Contains("[Tool result for spawn_agent]") && !strings.HasPrefix(r.LastUser(), "[Agent ")
@@ -209,7 +211,9 @@ func TestAgentd_SubAgent(t *testing.T) {
 		t.Fatalf("agent_spawned events = %+v (errors %v)", spawned, first.errors())
 	}
 	second := c.untilDone(nil)
-	done := second.ofType(agentproto.EventTypeAgentCompleted)
+	// The child can finish before the parent's first turn ends, so its
+	// completion event may arrive in either turn.
+	done := append(first.ofType(agentproto.EventTypeAgentCompleted), second.ofType(agentproto.EventTypeAgentCompleted)...)
 	if len(done) != 1 || done[0].AgentCompleted.IsError ||
 		done[0].AgentCompleted.Result != "Mars has two moons: Phobos and Deimos." ||
 		done[0].AgentCompleted.AgentID != spawned[0].AgentSpawned.AgentID {

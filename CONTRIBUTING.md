@@ -34,12 +34,14 @@ make test                    # Go unit tests
 go test -race ./...          # same, with the race detector (needs CGO)
 make lint                    # golangci-lint, config in .golangci.yml
 cd web && npm test           # frontend unit tests
+make e2e                     # end-to-end: real agentd + MCP servers against a scripted fake model
 ```
 
-Tests are pure Go and Node unit tests — no LLM key or running daemon required. On every PR against `dev` or `main`, and on every push to either branch, CI runs:
+Tests need no LLM key or running daemon. The end-to-end suite builds and starts its own agentd against a fake model; see `e2e/README.md`. On every PR against `dev` or `main`, and on every push to either branch, CI runs:
 
 - **Test**: `go vet` and `make test`
 - **Race**: `go test -race ./...`
+- **E2E**: `make e2e`, with a Postgres service so the restart checks also run against Postgres
 - **Lint**: golangci-lint, failing only on issues the change introduces (the existing code has a backlog)
 - **Vulnerabilities**: `govulncheck ./...`, blocking: a reachable finding fails the check
 - **Web**: `npm test` and `npm audit --audit-level=high`
@@ -268,7 +270,7 @@ docs/               - Architecture and design documentation
 1. Fork the repo and create a branch off `dev`.
 2. Keep changes focused — one logical change per PR.
 3. Run `make fmt` before pushing (`gofmt` + `goimports`).
-4. Run `make test` and confirm it passes locally.
+4. Run `make test` and `make e2e` and confirm they pass locally.
 5. Open a pull request against `dev`. The PR template will prompt for a summary and test plan.
 
 For significant new features or architectural changes, open an issue first to discuss the approach before investing time in an implementation.
