@@ -151,10 +151,10 @@
       "id": "persistence.new-session.file",
       "category": "persistence",
       "description": "A session created but not yet used still exists after a restart in file-backed mode.",
-      "steps": ["Create a session", "Restart agentd before sending anything", "Session is still listed"],
-      "passes": false,
+      "steps": ["Create a session", "Restart agentd before sending anything", "Session is still listed", "A message to it gets a reply"],
+      "passes": true,
       "verified_by": ["TestAgentd_NewSessionSurvivesRestart"],
-      "notes": "Known bug: file mode saves a session only after its first turn (Postgres mode saves on create)."
+      "notes": "The session file is written on create, as the Postgres path already did."
     },
     {
       "id": "sessions.branch-clear-delete",
