@@ -25,6 +25,7 @@ See `CONTRIBUTING.md` for the full developer guide: build commands, provider con
 - `EventTypePermRequest` - Client must respond via `perm_response` ClientMessage
 - `EventTypePermMention` - FYI: tool ran silently
 - `EventTypeCompaction` - History was compacted
+- `EventTypeStepBudget` - Turn stopped at its step budget (`step_budget: {steps_used, max_steps, open_tasks}`), just before `done`; the client may send `continue`
 - `EventTypeError` - Error; `Fatal: true` means session is over
 
 **agentd WebSocket protocol**:
@@ -33,7 +34,12 @@ See `CONTRIBUTING.md` for the full developer guide: build commands, provider con
 - `WS /sessions/:id/ws` → bidirectional JSON frames
   - Client sends: `{ "type": "send_message", "send_message": { "content": "..." } }`
   - Client sends: `{ "type": "perm_response", "perm_response": { "request_id": "...", "approved": true } }`
+  - Client sends: `{ "type": "continue" }` — resumes a turn that stopped at its step budget, with a fresh budget (error if the last message isn't the user's or a tool result)
   - webd sends the user's LLM key in the `X-Stoa-LLM-Key` header on connect. agentd never stores the key, so this is how a session gets it back after a restart; it is only accepted from the session's owner.
+
+**agentproto `SessionConfig.MaxSteps`**: Optional per-session step budget (LLM calls per turn). Precedence: session > persona `max_steps` > `agentd.max_steps` > 10, capped by `agentd.max_steps_limit` (default 200). `POST /sessions` returns 400 when it is negative or above the cap.
+
+**agentd `task_list` tool**: Built in to every session unless `agentd.disable_task_list`. The model keeps a goal, tasks (each with a fixed `check` and a status; `done` needs evidence) and short progress notes. agentd shows the list to the model inside a `<session-state>` note on the last user message, and it is persisted (`agentd_session_work` table in DB mode, `work` in session files) and carried across compaction. See `docs/LONG_RUNNING_SESSIONS.md`.
 
 **agentproto `SessionConfig.Source`**: Set to `"web"`, `"tui"`, `"zulip"`, `"slack"`, `"discord"`, `"matrix"`, or `"cli"` when creating sessions. Stored on the session and returned in `SessionInfo`. webd filters the sidebar to `source == "web"`.
 
