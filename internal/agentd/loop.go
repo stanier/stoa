@@ -87,19 +87,13 @@ func runAgenticLoop(
 		}
 
 		// Snapshot messages and tool list for this call (do not hold lock during I/O).
-		// Before the LLM has called list_tools, only expose list_tools itself so the
-		// agent must discover available tools explicitly. After list_tools is called,
-		// pass the full filtered tool set.
+		// Only the tools the LLM has loaded through list_tools are passed to the
+		// API, so each request carries the definitions it needs and no more.
 		sess.mu.Lock()
 		// Safe read-only view: all writes to sess.messages happen after
 		// StreamMessage returns, under sess.mu, so no copy is needed.
 		msgs := sess.messages
-		var llmTools []llm.Tool
-		if sess.toolsRevealed {
-			llmTools = sess.llmCtx.Tools
-		} else {
-			llmTools = sessionListTool(sess)
-		}
+		llmTools := sessionTools(sess)
 		overrides := sess.overrides
 		llmKey := sess.llmKey // set again on reconnect; read under the lock
 		sess.mu.Unlock()
@@ -261,11 +255,9 @@ func runAgenticLoop(
 			_ = json.Unmarshal(toolUse.Parameters, &toolParams)
 			_ = sess.tracer.LogToolCall(toolUse.Name, toolUse.ID, toolParams)
 
-			// Once the LLM calls list_tools, reveal the full tool set for subsequent iterations.
+			// list_tools loads the tools it names or finds for later iterations.
 		if toolUse.Name == "list_tools" {
-			sess.mu.Lock()
-			sess.toolsRevealed = true
-			sess.mu.Unlock()
+			loadListedTools(sess, toolUse.Parameters)
 		}
 
 		s.runPreTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolUse.Parameters)

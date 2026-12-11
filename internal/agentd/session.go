@@ -73,10 +73,14 @@ type Session struct {
 	// Rebuilt at session creation and again after MCP tools register.
 	llmCtx app.LLMContext
 
-	// toolsRevealed tracks whether the LLM has called list_tools yet.
-	// Until it does, only list_tools (and any pinned tools) are passed to the API.
-	// After the first call, the full llmCtx.Tools set is used.
+	// toolsRevealed tracks whether the LLM has asked for every tool by calling
+	// list_tools with no arguments. Until then, only list_tools and the tools
+	// in loadedTools are passed to the API; after it, the full llmCtx.Tools set.
 	toolsRevealed bool
+
+	// loadedTools holds the tools the LLM loaded by name or search through
+	// list_tools, so each request carries only the tools it asked for.
+	loadedTools map[string]bool
 
 	// permPending maps permission request ID → response channel.
 	// The agentic loop blocks on the channel; the WebSocket read loop sends to it.
@@ -137,6 +141,7 @@ func newSession(id, persona, source, userID, llmKey string, allowedTools []strin
 		subAgents:       make(map[string]*SubAgent),
 		resultQueue:     make(chan subAgentResult, 20),
 		perSessionTools: make(map[string]skills.Tool),
+		loadedTools:     make(map[string]bool),
 		resultCache:     make(map[string]string),
 		createdAt:       time.Now(),
 	}
