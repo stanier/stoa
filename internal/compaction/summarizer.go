@@ -128,7 +128,7 @@ func (c *DefaultCompactor) summarize(ctx context.Context, messages []chat.Messag
 	for _, msg := range messages {
 		sb.WriteString(fmt.Sprintf("%s: %s\n\n", msg.Role, msg.Content))
 		for _, c := range msg.ToolCalls {
-			sb.WriteString(fmt.Sprintf("%s called tool %s: %s\n\n", msg.Role, c.Name, c.Input))
+			fmt.Fprintf(&sb, "%s called tool %s: %s\n\n", msg.Role, c.Name, c.Input)
 		}
 	}
 
