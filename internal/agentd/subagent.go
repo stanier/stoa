@@ -420,6 +420,7 @@ func newChildSession(id, persona string, messages []chat.Message, llmCtx app.LLM
 		resultQueue:     make(chan subAgentResult, 1), // non-nil; unused in practice
 		perSessionTools: make(map[string]skills.Tool),
 		resultCache:     make(map[string]string),
+		turnSem:         make(chan struct{}, 1),
 		createdAt:       time.Now(),
 	}
 }

@@ -17,7 +17,9 @@ type HTTPTransport struct {
 
 	conn   *http.Response
 	reader *bufio.Reader
-	mu     sync.Mutex
+	// stopStream cancels the SSE stream's request; set while connected.
+	stopStream context.CancelFunc
+	mu         sync.Mutex
 }
 
 // NewHTTPTransport creates a new HTTP transport
@@ -37,9 +39,17 @@ func (t *HTTPTransport) Connect(ctx context.Context) error {
 		return fmt.Errorf("already connected")
 	}
 
+	// The SSE stream outlives Connect, so it must not die with ctx (callers
+	// pass a connect timeout). ctx still bounds getting the response headers;
+	// after that only Close ends the stream.
+	streamCtx, stopStream := context.WithCancel(context.WithoutCancel(ctx))
+	stopOnCtx := context.AfterFunc(ctx, stopStream)
+	defer stopOnCtx()
+
 	// Create request for SSE endpoint
-	req, err := http.NewRequestWithContext(ctx, "GET", t.url+"/sse", nil)
+	req, err := http.NewRequestWithContext(streamCtx, "GET", t.url+"/sse", nil)
 	if err != nil {
+		stopStream()
 		return fmt.Errorf("failed to create request: %w", err)
 	}
 
@@ -50,13 +60,22 @@ func (t *HTTPTransport) Connect(ctx context.Context) error {
 	// Make request
 	resp, err := t.client.Do(req)
 	if err != nil {
+		stopStream()
 		return fmt.Errorf("failed to connect: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
+		stopStream()
 		return fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
+	if !stopOnCtx() {
+		// ctx ended just as the headers arrived; the stream is already cancelled.
+		resp.Body.Close()
+		stopStream()
+		return fmt.Errorf("failed to connect: %w", context.Cause(ctx))
+	}
+	t.stopStream = stopStream
 
 	t.conn = resp
 	t.reader = bufio.NewReader(resp.Body)
@@ -72,6 +91,10 @@ func (t *HTTPTransport) Close() error {
 	if t.conn != nil {
 		t.conn.Body.Close()
 		t.conn = nil
+	}
+	if t.stopStream != nil {
+		t.stopStream()
+		t.stopStream = nil
 	}
 
 	return nil

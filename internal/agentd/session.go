@@ -62,6 +62,30 @@ type Session struct {
 	// persistedMsgCount is the high-water mark for DB message writes.
 	persistedMsgCount int
 
+	// historyGen counts wholesale history rewrites (compaction, clear,
+	// restore); see replaceHistoryLocked. persistedGen is the generation the
+	// stored copy matches. When they differ, persistSession rewrites the stored
+	// history instead of appending to it.
+	historyGen   uint64
+	persistedGen uint64
+
+	// turnSem allows one agentic loop at a time on this session. It lives on
+	// the session, not the connection, so a second tab or a reconnect while a
+	// turn is running can't start a second loop on the same history.
+	turnSem chan struct{}
+
+	// refs counts requests and connections using the session (see
+	// acquireSession); lastUsed is when the last of them ended. evicted is set
+	// when the idle sweep drops the session from memory, so a holder that sees
+	// it looks the session up again instead of using a stale copy.
+	refs     int
+	lastUsed time.Time
+	evicted  bool
+
+	// persistMu serialises persistSession for this session, so a rewrite and an
+	// append (or two session-file writes) never interleave.
+	persistMu sync.Mutex
+
 	// overrides holds per-session LLM parameter overrides set via the web UI
 	// or update_config WebSocket message. Nil fields fall back to global config.
 	overrides *llm.Overrides
@@ -144,6 +168,16 @@ type Session struct {
 	mu sync.Mutex
 }
 
+// replaceHistoryLocked swaps in a new conversation history and marks the
+// stored copy as stale, so the next persistSession rewrites it rather than
+// appending. Use it for anything that is not a plain append. sess.mu must be
+// held.
+func (sess *Session) replaceHistoryLocked(msgs []chat.Message) {
+	sess.messages = msgs
+	sess.historyGen++
+	sess.toolResultsCleared = 0 // tool result clearing starts over (toolclear.go)
+}
+
 // newSession creates an initialised Session.
 func newSession(id, persona, source, userID, llmKey string, allowedTools []string) *Session {
 	return &Session{
@@ -159,6 +193,7 @@ func newSession(id, persona, source, userID, llmKey string, allowedTools []strin
 		resultQueue:     make(chan subAgentResult, 20),
 		perSessionTools: make(map[string]skills.Tool),
 		resultCache:     make(map[string]string),
+		turnSem:         make(chan struct{}, 1),
 		createdAt:       time.Now(),
 	}
 }

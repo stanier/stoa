@@ -90,6 +90,8 @@ func main() {
 		os.Exit(1)
 	}
 
+	srv.StartIdleEviction()
+
 	handler := agentd.AuthMiddlewareWithAPIKeyd(srv.AuthdClient(), srv.ApikeydClient(), srv.Router())
 	addr := ":" + *port
 	httpSrv := &http.Server{

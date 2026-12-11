@@ -288,25 +288,32 @@ func NewServer(cfg *config.Config) (*Server, error) {
 
 	// Start async MCP connection / tool discovery.
 	if cfg != nil && cfg.MCP.Enabled && len(cfg.MCP.Servers) > 0 {
+		// Rebuild LLM context for all existing sessions once MCP tools are
+		// registered. New sessions created after this point pick up the
+		// tools automatically via BuildLLMContext.
+		rebuildContexts := func() {
+			s.mu.RLock()
+			sessions := make([]*Session, 0, len(s.sessions))
+			for _, sess := range s.sessions {
+				sessions = append(sessions, sess)
+			}
+			s.mu.RUnlock()
+
+			for _, sess := range sessions {
+				sess.mu.Lock()
+				sess.llmCtx = s.sessionLLMContext(context.Background(), sess.persona, sess.allowedTools)
+				sess.mu.Unlock()
+			}
+		}
 		mcpOpts := app.MCPSetupOptions{
 			ConnectTimeout: mcpConnectTimeout,
 			OnComplete: func(count int) {
 				logging.Infof("agentd: MCP tool discovery complete (%d tools)", count)
-				// Rebuild LLM context for all existing sessions now that MCP tools
-				// are registered. New sessions created after this point will pick
-				// up the tools automatically via BuildLLMContext.
-				s.mu.RLock()
-				sessions := make([]*Session, 0, len(s.sessions))
-				for _, sess := range s.sessions {
-					sessions = append(sessions, sess)
-				}
-				s.mu.RUnlock()
-
-				for _, sess := range sessions {
-					sess.mu.Lock()
-					sess.llmCtx = s.sessionLLMContext(context.Background(), sess.persona, sess.allowedTools)
-					sess.mu.Unlock()
-				}
+				rebuildContexts()
+			},
+			OnLateTools: func(server string, count int) {
+				logging.Infof("agentd: MCP server %q connected late (%d tools)", server, count)
+				rebuildContexts()
 			},
 		}
 		if permsSetup != nil {
@@ -333,7 +340,11 @@ func NewServer(cfg *config.Config) (*Server, error) {
 // otherwise from the filesystem session directory.
 func (s *Server) loadPersistedSessions() {
 	if s.agentDB != nil {
-		s.loadSessionsFromDB()
+		// Sessions load from Postgres on first use (acquireSession), and the
+		// session list reads Postgres, so nothing needs to be in memory up
+		// front. Loading every session and all its messages here made
+		// start-up time and memory grow with the whole history.
+		logging.Infof("agentd: sessions load from Postgres on first use")
 		return
 	}
 	if s.cfg.Agentd.SessionDir == "" {
@@ -412,6 +423,8 @@ func (s *Server) ApikeydClient() *apikeydclient.Client { return s.apikeydClient 
 func (s *Server) AgentDB() *agentdb.DB { return s.agentDB }
 
 // loadSessionsFromDB restores all sessions and their messages from Postgres.
+// Start-up no longer calls it (sessions load on first use); tests use it to
+// check a full restore.
 func (s *Server) loadSessionsFromDB() {
 	dbSessions, err := s.agentDB.ListSessions(context.Background(), "")
 	if err != nil {
@@ -458,6 +471,7 @@ func (s *Server) loadSessionFromDB(ctx context.Context, sessionID string) (*Sess
 	}
 
 	sess := s.rebuildSession(ctx, storedFromDB(ds, msgs))
+	sess.lastUsed = time.Now() // fresh in memory; not idle since its creation date
 
 	// Write lock: a concurrent goroutine may have already recovered the same
 	// session. Prefer the existing entry to avoid duplicating state.
@@ -532,25 +546,20 @@ func (s *Server) handleSessionSubroute(w http.ResponseWriter, r *http.Request) {
 	sessionID := rest[:slash]
 	suffix := rest[slash+1:] // "ws"
 
-	s.mu.RLock()
-	sess, ok := s.sessions[sessionID]
-	s.mu.RUnlock()
-
-	if !ok {
-		if s.agentDB != nil {
-			var err error
-			sess, err = s.loadSessionFromDB(r.Context(), sessionID)
-			if err != nil {
-				logging.Errorf("agentd: session recovery for %s: %v", sessionID, err)
-				http.Error(w, "session recovery failed", http.StatusInternalServerError)
-				return
-			}
-		}
-		if sess == nil {
-			http.Error(w, "session not found", http.StatusNotFound)
-			return
-		}
+	// Loads the session from Postgres when it isn't in memory, and holds it
+	// for the whole request (a WebSocket's whole life) so the idle sweep
+	// leaves it alone.
+	sess, err := s.acquireSession(r.Context(), sessionID)
+	if err != nil {
+		logging.Errorf("agentd: session recovery for %s: %v", sessionID, err)
+		http.Error(w, "session recovery failed", http.StatusInternalServerError)
+		return
 	}
+	if sess == nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	defer sess.release()
 
 	// Ownership check: non-service users may only access their own sessions.
 	// Unowned (legacy) sessions are service-only.
