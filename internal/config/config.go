@@ -39,6 +39,13 @@ type Config struct {
 
 	Gateway GatewayConfig `mapstructure:"gateway"`
 
+	// ToolOutput controls how tool results are marked before the model sees them.
+	ToolOutput ToolOutputConfig `mapstructure:"tool_output"`
+
+	// Hooks configures external commands that can allow, block or rewrite
+	// tool calls before they run (agentd only).
+	Hooks HooksConfig `mapstructure:"hooks"`
+
 	// Runtime flags (not from config file)
 	EnableConnectorsFlag bool   // Set by --enable-connectors flag
 	LoadedFrom           string // Path of the config file that was loaded; empty if none found
@@ -321,6 +328,64 @@ type MCPServerConfig struct {
 	AllowedDomains []string                 `mapstructure:"allowed_domains"` // For Docker transport: restrict outbound to these domains via proxy (empty = allow all public)
 	ProxySubnet    string                   `mapstructure:"proxy_subnet"`    // For Docker transport: CIDR of the container's isolated network (e.g. "172.28.1.0/24"); enables proxy injection
 	Policies       []PermissionPolicyConfig `mapstructure:"policies"`        // Inline permission policies
+	// TrustedOutput marks this server's tool results as trusted, so they reach
+	// the model without the untrusted-output wrapper. Leave false for any
+	// server that returns text other people wrote (web, files, tickets, chat).
+	TrustedOutput bool `mapstructure:"trusted_output"`
+}
+
+// ToolOutputConfig controls how tool results are presented to the model.
+//
+// By default every tool result except stoa's own bookkeeping tools (list_tools,
+// load_skill, the sub-agent tools, calculator) is wrapped in an
+// <untrusted_tool_output> block, and the system prompt tells the model that
+// text inside such a block is data, not instructions.
+type ToolOutputConfig struct {
+	// MarkUntrusted turns marking on or off. nil (unset) means on.
+	MarkUntrusted *bool `mapstructure:"mark_untrusted"`
+	// TrustedTools lists tool names or globs (e.g. "mcp_time_*") whose output
+	// is passed through unmarked.
+	TrustedTools []string `mapstructure:"trusted_tools"`
+	// UntrustedTools lists tool names or globs that are always marked. They
+	// win over TrustedTools and over an MCP server's trusted_output flag.
+	UntrustedTools []string `mapstructure:"untrusted_tools"`
+}
+
+// HooksConfig holds external hook commands.
+type HooksConfig struct {
+	// PreToolUse hooks run, in order, before every tool call that passed the
+	// session's tool allowlist and before the permission check. Each can allow
+	// the call, deny it with a reason the model sees, or rewrite its arguments.
+	PreToolUse []ToolHookConfig `mapstructure:"pre_tool_use"`
+}
+
+// ToolHookConfig is one external pre-tool-use hook.
+//
+// The command is run directly (no shell) with a JSON request on stdin:
+//
+//	{"event":"pre_tool_use","session_id":"...","user_id":"...",
+//	 "tool_name":"...","tool_use_id":"...","server_name":"...","arguments":{...}}
+//
+// It answers with its exit status and, optionally, JSON on stdout:
+//   - exit 0, no output: allow
+//   - exit 0, {"decision":"allow"|"deny","reason":"...","arguments":{...}}:
+//     allow, deny with reason, or allow with replacement arguments
+//   - exit 2: deny; stderr (trimmed) is the reason
+//   - anything else, a timeout or unparseable output: an error, which denies
+//     the call unless FailOpen is set
+type ToolHookConfig struct {
+	// Name labels the hook in logs and metrics. Defaults to the command path.
+	Name string `mapstructure:"name"`
+	// Matcher is a Go regular expression matched against the tool name.
+	// Empty matches every tool.
+	Matcher string `mapstructure:"matcher"`
+	// Command is the program and its arguments.
+	Command []string `mapstructure:"command"`
+	// Timeout bounds one run. Default 10s.
+	Timeout time.Duration `mapstructure:"timeout"`
+	// FailOpen lets the call proceed when the hook errors or times out.
+	// Default false: a broken hook blocks the call.
+	FailOpen bool `mapstructure:"fail_open"`
 }
 
 // VolumeConfig represents a Docker volume mount

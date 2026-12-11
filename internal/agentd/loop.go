@@ -429,6 +429,11 @@ func executeToolCall(
 		return "ERROR: " + errMsg, true, nil
 	}
 
+	// Pre-tool-use hooks may block the call or rewrite its arguments.
+	if blocked, ok := gateToolCall(ctx, s, sess, toolUse, tool); !ok {
+		return blocked, true, nil
+	}
+
 	// Execute the tool.
 	result, err := tool.Execute(ctx, json.RawMessage(toolUse.Parameters))
 	s.metrics.toolCallDuration.WithLabelValues(toolUse.Name).Observe(time.Since(toolStart).Seconds())
@@ -444,7 +449,7 @@ func executeToolCall(
 		sess.mu.Lock()
 		sess.messages = append(sess.messages, chat.Message{
 			Role:    "user",
-			Content: fmt.Sprintf("[Tool error for %s]: %s\nReview your parameters and try again.", toolUse.Name, result.Error),
+			Content: s.presentToolError(toolUse.Name, tool, result.Error),
 		})
 		sess.mu.Unlock()
 
@@ -457,13 +462,14 @@ func executeToolCall(
 	// Truncate oversized results to protect the LLM context window.
 	// Full content is stored in the session cache; the LLM can retrieve
 	// subsequent pages via the read_tool_result per-session tool.
-	paged := maybePageResult(sess, toolUse.Name, result.Content)
+	// Untrusted results are wrapped for the model; paged stays plain for the UI.
+	paged, forModel := s.presentToolResult(sess, toolUse.Name, tool, result.Content)
 
 	// Append tool result as user message for next LLM iteration.
 	sess.mu.Lock()
 	sess.messages = append(sess.messages, chat.Message{
 		Role:    "user",
-		Content: fmt.Sprintf("[Tool result for %s]: %s", toolUse.Name, paged),
+		Content: forModel,
 	})
 	sess.mu.Unlock()
 

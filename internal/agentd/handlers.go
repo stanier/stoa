@@ -678,13 +678,9 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 				}
 				go func(r subAgentResult) {
 					defer func() { <-agentSem }()
-					label := "completed"
-					if r.isError {
-						label = "error"
-					}
 					sess.mu.Lock()
 					sess.messages = append(sess.messages, chat.NewUserMessage(
-						fmt.Sprintf("[Agent %s %s]: %s", r.agentID, label, r.content),
+						s.formatSubAgentResult(r),
 					))
 					sess.mu.Unlock()
 					ctx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)
