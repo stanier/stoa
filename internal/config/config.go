@@ -645,7 +645,7 @@ func Load() (*Config, error) {
 
 	// Bind agentd environment variables
 	v.BindEnv("agentd.session_dir", "AGENTD_SESSION_DIR")
-	v.BindEnv("agentd.idle_session_ttl", "AGENTD_IDLE_SESSION_TTL")
+	_ = v.BindEnv("agentd.idle_session_ttl", "AGENTD_IDLE_SESSION_TTL")
 	v.BindEnv("agentd.squid_conf_path", "AGENTD_SQUID_CONF_PATH")
 	v.BindEnv("agentd.apikeyd_url", "AGENTD_APIKEYD_URL")
 	v.BindEnv("mcp.proxy_address", "MCP_PROXY_ADDRESS")
