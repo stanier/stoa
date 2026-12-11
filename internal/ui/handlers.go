@@ -45,8 +45,7 @@ func handleStreamStartMsg(m Model, msg streamStartMsg) (Model, tea.Cmd) {
 
 	// Snapshot the rendered output of all stable messages (everything before
 	// the new streaming placeholder) so chunk updates only re-render one message.
-	m.stableCacheCount = m.streamingMsgIndex
-	m.stableRenderedCache = m.renderConversationMessages(m.messages[:m.stableCacheCount], true)
+	m.snapshotStableMessages()
 
 	m.updateViewport()
 

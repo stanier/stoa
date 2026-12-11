@@ -167,6 +167,7 @@ func handleWindowSizeMsg(m Model, msg tea.WindowSizeMsg) (Model, tea.Cmd) {
 	} else {
 		m.viewport.Width = effectiveWidth - 4
 		m.viewport.Height = msg.Height - 8
+		m.snapshotStableMessages() // earlier messages wrap differently now
 		m.updateViewport()
 	}
 
@@ -228,6 +229,7 @@ func handleMouseMsg(m Model, msg tea.MouseMsg) (Model, tea.Cmd) {
 				if isDoubleClick {
 					// Toggle expanded state
 					m.expandedToolResults[msgIdx] = !m.expandedToolResults[msgIdx]
+					m.snapshotStableMessages()
 					m.updateViewport()
 					m.lastClickIndex = -1 // Reset to prevent triple-click
 				} else {

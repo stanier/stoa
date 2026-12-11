@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/charmbracelet/glamour"
 )
@@ -12,6 +13,7 @@ type MarkdownRenderer struct {
 	glamourRenderer *glamour.TermRenderer
 	mu              sync.RWMutex
 	width           int
+	renders         atomic.Int64 // Render calls, for tests
 }
 
 // NewMarkdownRenderer creates a new Markdown renderer with the given terminal width
@@ -51,6 +53,7 @@ func NewMarkdownRenderer(width int) (*MarkdownRenderer, error) {
 // For streaming content, incomplete Markdown (e.g., unclosed code blocks)
 // is handled gracefully by the renderer
 func (mr *MarkdownRenderer) Render(content string) string {
+	mr.renders.Add(1)
 	mr.mu.RLock()
 	renderer := mr.glamourRenderer
 	mr.mu.RUnlock()
