@@ -39,13 +39,9 @@ are done. Also done:
 - **Old tool results can be cleared** from what the model is sent once the
   history passes `agentd.clear_tool_results.trigger_tokens` (off by default),
   keeping the stored history whole.
-
-### Thundering herd on bridge auth cache
-**File:** `internal/bridges/base.go` (`ResolveAccessPolicy`)
-
-On a cache miss the status is fetched without an in-flight guard, so
-concurrent misses for one user all call authd. Each bridge reads messages in
-one loop today, which limits it. A `singleflight` would close it.
+- **Bridge auth lookups**: concurrent cache misses for one user share one authd
+  request, expired entries are pruned, and identifiers are URL-escaped (a
+  plus-addressed email used to arrive at authd with a space).
 
 ### Full re-render on every viewport update
 **File:** `internal/ui/view.go` (markdown rendering)

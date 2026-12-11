@@ -186,6 +186,10 @@ func (c *LocalClient) ClearSession(ctx context.Context, sessionID string) error 
 	if err != nil {
 		return err
 	}
+	if !sess.tryTurn() {
+		return errTurnRunning
+	}
+	defer sess.endTurn()
 	sess.mu.Lock()
 	var kept []chat.Message
 	for _, m := range sess.messages {
@@ -212,6 +216,10 @@ func (c *LocalClient) CompactSession(ctx context.Context, sessionID string) (age
 	if err != nil {
 		return agentproto.CompactResponse{}, err
 	}
+	if !sess.tryTurn() {
+		return agentproto.CompactResponse{}, errTurnRunning
+	}
+	defer sess.endTurn()
 
 	tokenCounter := compaction.NewCharEstimateCounter()
 
@@ -329,6 +337,10 @@ func (c *LocalClient) RestoreMessages(ctx context.Context, sessionID string, mes
 	if err != nil {
 		return err
 	}
+	if !sess.tryTurn() {
+		return errTurnRunning
+	}
+	defer sess.endTurn()
 	sess.mu.Lock()
 	var sys []chat.Message
 	for _, m := range sess.messages {
