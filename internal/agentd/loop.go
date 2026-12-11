@@ -306,7 +306,7 @@ func runAgenticLoop(
 		// history; an empty reply is often a one-off.
 		emptyReplies++
 		logging.Warnf("agentd: empty LLM response at iteration %d (session %s, %d in this turn)", iteration+1, sess.id, emptyReplies)
-		if emptyReplies < maxEmptyReplies && iteration+1 < maxIterations {
+		if emptyReplies < maxEmptyReplies {
 			continue
 		}
 		break
