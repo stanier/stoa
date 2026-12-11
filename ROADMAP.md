@@ -30,7 +30,7 @@ are done. Also done:
 - **MCP servers that are down at start-up** are retried with backoff and their
   tools registered when they come up. Servers connect in parallel.
 - **One running turn per session**, shared by every WebSocket and the local
-  client, so two tabs can't run two agent loops on one history. A dead
+  client, so two tabs (or two ACP runs) can't run two agent loops on one history. A dead
   WebSocket writer stops after the first failed send instead of logging per chunk.
 - **Idle sessions leave memory.** With Postgres, start-up no longer loads every
   session and its messages; sessions load on first use, the session list reads
@@ -38,12 +38,6 @@ are done. Also done:
   `agentd.idle_session_ttl` (default 1h) is saved and dropped again.
 - **Old tool results are cleared** from what the model is sent once they pass
   200 KB (`agentd.tool_result_clearing`), keeping the stored history whole.
-
-### ACP turns don't share the session turn lock
-**File:** `internal/agentd/handlers_acp.go`
-
-ACP runs serialise among themselves but not with a WebSocket turn on the same
-session. ACP sessions are separate in practice, so this is low risk.
 
 ### Thundering herd on bridge auth cache
 **File:** `internal/bridges/base.go` (`ResolveAccessPolicy`)

@@ -2,6 +2,7 @@ package agentd
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/stanier/stoa/internal/logging"
@@ -50,6 +51,20 @@ func (sess *Session) release() {
 	sess.refs--
 	sess.lastUsed = time.Now()
 }
+
+// waitTurn takes the session's turn lock, waiting for a running turn to end.
+// It fails when ctx ends first. Callers call endTurn when the turn is over.
+func (sess *Session) waitTurn(ctx context.Context) error {
+	select {
+	case sess.turnSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for the session's running turn: %w", ctx.Err())
+	}
+}
+
+// endTurn releases the turn lock taken by waitTurn.
+func (sess *Session) endTurn() { <-sess.turnSem }
 
 // acquireSession returns the live session for id, loading it from Postgres
 // when it isn't in memory, and marks it in use. It returns nil, nil when the

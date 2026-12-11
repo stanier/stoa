@@ -145,3 +145,52 @@ func TestWSWriter_StopsAfterFailedSend(t *testing.T) {
 		t.Fatal("writer not marked broken after sending on a closed connection")
 	}
 }
+
+// ACP runs on one session take the same turn lock as WebSocket turns: a
+// second run waits for the first instead of running a second loop.
+func TestTurnLock_ACPRunsWaitForEachOther(t *testing.T) {
+	s := newTestServer(t)
+	llmc := &blockingLLM{started: make(chan struct{}, 4), release: make(chan struct{})}
+	s.llmClient = llmc
+	sess := seedSession(s, "acp-lock")
+
+	done := make(chan struct{}, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			s.runACPSync(context.Background(), &ACPRun{}, sess, "hi")
+			done <- struct{}{}
+		}()
+	}
+
+	<-llmc.started
+	select {
+	case <-llmc.started:
+		t.Fatal("second ACP run started a loop while the first was running")
+	case <-time.After(200 * time.Millisecond):
+	}
+	llmc.release <- struct{}{}
+	<-done
+	select {
+	case <-llmc.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second ACP run never started")
+	}
+	llmc.release <- struct{}{}
+	<-done
+}
+
+func TestTurnLock_ACPRunGivesUpWhenCancelled(t *testing.T) {
+	s := newTestServer(t)
+	s.llmClient = &blockingLLM{started: make(chan struct{}, 1), release: make(chan struct{})}
+	sess := seedSession(s, "acp-busy")
+	sess.turnSem <- struct{}{} // a WebSocket turn is running
+	defer func() { <-sess.turnSem }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	run := &ACPRun{}
+	s.runACPSync(ctx, run, sess, "hi")
+	if run.Status != ACPRunStatusFailed || !strings.Contains(run.Error, "running turn") {
+		t.Fatalf("run = %q %q, want failed while waiting for the running turn", run.Status, run.Error)
+	}
+}

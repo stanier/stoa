@@ -246,7 +246,13 @@ func (s *Server) runACPSync(ctx context.Context, run *ACPRun, sess *Session, con
 		}
 	}
 
-	_, _, _, _, err := handleMessage(s, sess, content, nil, sendEvent)
+	// One turn at a time per session, shared with WebSocket turns: a second
+	// run on the same session waits for the first.
+	err := sess.waitTurn(ctx)
+	if err == nil {
+		_, _, _, _, err = handleMessage(s, sess, content, nil, sendEvent)
+		sess.endTurn()
+	}
 	now := time.Now()
 
 	run.mu.Lock()
@@ -310,7 +316,12 @@ func (s *Server) runACPStream(ctx context.Context, w http.ResponseWriter, run *A
 		if sess.acquire() { // keep it in memory for the run
 			defer sess.release()
 		}
+		if err := sess.waitTurn(ctx); err != nil {
+			doneCh <- result{err: err}
+			return
+		}
 		_, _, _, _, err := handleMessage(s, sess, content, nil, sendEvent)
+		sess.endTurn()
 		doneCh <- result{err: err}
 	}()
 
