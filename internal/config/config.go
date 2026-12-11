@@ -155,6 +155,12 @@ type AgentdConfig struct {
 	// Empty string disables persistence.
 	SessionDir string `mapstructure:"session_dir"`
 
+	// IdleSessionTTL is how long a Postgres-backed session may sit unused (no
+	// connection, no request, no running turn) before agentd drops it from
+	// memory. It is loaded again from Postgres on next use. Zero means the
+	// default (1h); a negative value keeps every session in memory.
+	IdleSessionTTL time.Duration `mapstructure:"idle_session_ttl"`
+
 	// SquidConfPath is the filesystem path where agentd writes the generated squid.conf.
 	// Should match the bind-mount source path in docker-compose.yml.
 	// Empty string disables squid config generation.
@@ -639,6 +645,7 @@ func Load() (*Config, error) {
 
 	// Bind agentd environment variables
 	v.BindEnv("agentd.session_dir", "AGENTD_SESSION_DIR")
+	_ = v.BindEnv("agentd.idle_session_ttl", "AGENTD_IDLE_SESSION_TTL")
 	v.BindEnv("agentd.squid_conf_path", "AGENTD_SQUID_CONF_PATH")
 	v.BindEnv("agentd.apikeyd_url", "AGENTD_APIKEYD_URL")
 	v.BindEnv("mcp.proxy_address", "MCP_PROXY_ADDRESS")

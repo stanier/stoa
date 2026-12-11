@@ -93,6 +93,13 @@ func (s *Server) handleClearSession(w http.ResponseWriter, r *http.Request, sess
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// History rewrites wait for no turn: one running now would append to
+	// the old history, and its messages would be lost.
+	if !sess.tryTurn() {
+		http.Error(w, errTurnRunning.Error(), http.StatusConflict)
+		return
+	}
+	defer sess.endTurn()
 
 	sess.mu.Lock()
 	// Keep only the leading system message (contains the system prompt + tool list).
@@ -103,16 +110,10 @@ func (s *Server) handleClearSession(w http.ResponseWriter, r *http.Request, sess
 			break
 		}
 	}
-	sess.messages = kept
-	sess.persistedMsgCount = 0 // reset high-water mark; DB messages cleared below
+	// persistSession below then replaces the stored history, so the old
+	// messages don't bleed back on restore.
+	sess.replaceHistoryLocked(kept)
 	sess.mu.Unlock()
-
-	// Delete persisted messages from DB so the history doesn't bleed back on restore.
-	if s.agentDB != nil {
-		if err := s.agentDB.DeleteMessages(r.Context(), sess.id); err != nil {
-			logging.Warnf("agentd: db: delete messages for %s after clear: %v", sess.id, err)
-		}
-	}
 
 	logging.Infof("agentd: session %s cleared", sess.id)
 
@@ -167,6 +168,9 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request, ses
 		src := existing.source
 		existing.mu.Unlock()
 		s.metrics.activeSessions.WithLabelValues(src).Dec()
+		if existing.tracer != nil {
+			_ = existing.tracer.Close() // one open file per deleted session otherwise
+		}
 	}
 
 	// Remove from DB even if not in memory (may have been evicted).
@@ -187,6 +191,66 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request, ses
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// dbSessionInfos lists sessions from Postgres (all of them when userID is
+// empty), matching q when it is set, with the live title and message count of
+// sessions in memory. Sessions not in memory (never opened since start-up, or
+// dropped by the idle sweep) take their message count from the DB.
+func (s *Server) dbSessionInfos(ctx context.Context, userID, q string) ([]agentproto.SessionInfo, error) {
+	var (
+		dbSessions []agentdb.Session
+		err        error
+	)
+	if q != "" {
+		dbSessions, err = s.agentDB.SearchSessions(ctx, userID, q)
+	} else {
+		dbSessions, err = s.agentDB.ListSessions(ctx, userID)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var notLoaded []string
+	s.mu.RLock()
+	for _, ds := range dbSessions {
+		if _, ok := s.sessions[ds.ID]; !ok {
+			notLoaded = append(notLoaded, ds.ID)
+		}
+	}
+	s.mu.RUnlock()
+	storedCounts, err := s.agentDB.MessageCounts(ctx, notLoaded)
+	if err != nil {
+		logging.Warnf("agentd: db: message counts: %v", err)
+	}
+
+	infos := make([]agentproto.SessionInfo, 0, len(dbSessions))
+	for _, ds := range dbSessions {
+		msgCount := storedCounts[ds.ID]
+		title := ds.Title
+		s.mu.RLock()
+		if sess, ok := s.sessions[ds.ID]; ok {
+			sess.mu.Lock()
+			msgCount = nonSystemCount(sess.messages)
+			if sess.title != "" {
+				title = sess.title
+			}
+			sess.mu.Unlock()
+		}
+		s.mu.RUnlock()
+		infos = append(infos, agentproto.SessionInfo{
+			ID:           ds.ID,
+			UserID:       ds.UserID,
+			Persona:      ds.Persona,
+			Source:       ds.Source,
+			Title:        title,
+			ProjectID:    ds.ProjectID,
+			CreatedAt:    ds.CreatedAt.UTC().Truncate(time.Second),
+			LastActiveAt: ds.LastActiveAt.UTC().Truncate(time.Second),
+			MessageCount: msgCount,
+		})
+	}
+	return infos, nil
+}
+
 // handleListSessions handles GET /sessions.
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	// Determine which user is asking. Service accounts see all sessions;
@@ -202,46 +266,10 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	// When DB is configured, query it for the authoritative list (includes
 	// message counts and last_active_at from all historical sessions).
 	if s.agentDB != nil {
-		q := r.URL.Query().Get("q")
-		var (
-			dbSessions []agentdb.Session
-			err        error
-		)
-		if q != "" {
-			dbSessions, err = s.agentDB.SearchSessions(r.Context(), filterUserID, q)
-		} else {
-			dbSessions, err = s.agentDB.ListSessions(r.Context(), filterUserID)
-		}
+		infos, err := s.dbSessionInfos(r.Context(), filterUserID, r.URL.Query().Get("q"))
 		if err != nil {
 			logging.Warnf("agentd: db: list sessions: %v", err)
 		} else {
-			infos := make([]agentproto.SessionInfo, 0, len(dbSessions))
-			for _, ds := range dbSessions {
-				// Merge in-memory title and message count if session is active.
-				msgCount := 0
-				title := ds.Title
-				s.mu.RLock()
-				if sess, ok := s.sessions[ds.ID]; ok {
-					sess.mu.Lock()
-					msgCount = nonSystemCount(sess.messages)
-					if sess.title != "" {
-						title = sess.title
-					}
-					sess.mu.Unlock()
-				}
-				s.mu.RUnlock()
-				infos = append(infos, agentproto.SessionInfo{
-					ID:           ds.ID,
-					UserID:       ds.UserID,
-					Persona:      ds.Persona,
-					Source:       ds.Source,
-					Title:        title,
-					ProjectID:    ds.ProjectID,
-					CreatedAt:    ds.CreatedAt.UTC().Truncate(time.Second),
-					LastActiveAt: ds.LastActiveAt.UTC().Truncate(time.Second),
-					MessageCount: msgCount,
-				})
-			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(infos)
 			return
@@ -286,6 +314,13 @@ func (s *Server) handleCompactSession(w http.ResponseWriter, r *http.Request, se
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// History rewrites wait for no turn: one running now would append to
+	// the old history, and its messages would be lost.
+	if !sess.tryTurn() {
+		http.Error(w, errTurnRunning.Error(), http.StatusConflict)
+		return
+	}
+	defer sess.endTurn()
 
 	if !s.cfg.Compaction.Enabled {
 		http.Error(w, "compaction is not enabled", http.StatusBadRequest)
@@ -335,7 +370,7 @@ func (s *Server) handleCompactSession(w http.ResponseWriter, r *http.Request, se
 	tokensAfter, _ := tokenCounter.CountMessages(newMessages)
 
 	sess.mu.Lock()
-	sess.messages = newMessages
+	sess.replaceHistoryLocked(newMessages)
 	sess.mu.Unlock()
 
 	logging.Infof("agentd: session %s compacted (%d→%d messages, %d→%d tokens)",
@@ -418,7 +453,7 @@ func (s *Server) maybeAutoCompact(ctx context.Context, sess *Session, currentTok
 	estimatedTokens, _ := compaction.NewCharEstimateCounter().CountMessages(newMessages)
 
 	sess.mu.Lock()
-	sess.messages = newMessages
+	sess.replaceHistoryLocked(newMessages)
 	sess.lastInputTokens = estimatedTokens
 	sess.mu.Unlock()
 
@@ -510,6 +545,13 @@ func (s *Server) handleRestoreMessages(w http.ResponseWriter, r *http.Request, s
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// History rewrites wait for no turn: one running now would append to
+	// the old history, and its messages would be lost.
+	if !sess.tryTurn() {
+		http.Error(w, errTurnRunning.Error(), http.StatusConflict)
+		return
+	}
+	defer sess.endTurn()
 
 	var msgs []chat.Message
 	if err := json.NewDecoder(r.Body).Decode(&msgs); err != nil {
@@ -528,8 +570,9 @@ func (s *Server) handleRestoreMessages(w http.ResponseWriter, r *http.Request, s
 			break
 		}
 	}
-	sess.messages = append(kept, msgs...)
+	sess.replaceHistoryLocked(append(kept, msgs...))
 	sess.mu.Unlock()
+	s.persistSession(sess)
 
 	logging.Infof("agentd: session %s restored (%d messages)", sess.id, len(msgs))
 	w.WriteHeader(http.StatusNoContent)
@@ -569,21 +612,30 @@ func (s *Server) reattachLLMKey(r *http.Request, sess *Session) {
 // wsWriter wraps a websocket.Conn with a mutex so concurrent goroutines can
 // safely call send. (x/net/websocket does not guarantee concurrent writes.)
 type wsWriter struct {
-	ws *websocket.Conn
-	mu sync.Mutex
+	ws     *websocket.Conn
+	mu     sync.Mutex
+	broken bool // a send failed; the connection is gone
 }
 
 // send serialises ev as JSON and writes it to the WebSocket.
+//
+// A turn can outlive its connection (it keeps running so its result is saved).
+// After the first failed send the writer drops events quietly, instead of
+// encoding and logging a warning for every streamed chunk.
 func (w *wsWriter) send(ev agentproto.Event) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.broken {
+		return
+	}
 	data, err := json.Marshal(ev)
 	if err != nil {
 		logging.Warnf("agentd: failed to marshal event: %v", err)
 		return
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	if err := websocket.Message.Send(w.ws, string(data)); err != nil {
-		logging.Warnf("agentd: WS send error: %v", err)
+		w.broken = true
+		logging.Warnf("agentd: WS send error, dropping further events on this connection: %v", err)
 	}
 }
 
@@ -644,8 +696,9 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 	// Wire per-session tool implementations (spawn_agent, message_agent, etc.).
 	registerSubAgentTools(s, sess, sendEvent)
 
-	// agentSem prevents overlapping agentic loop invocations for this session.
-	agentSem := make(chan struct{}, 1)
+	// agentSem prevents overlapping agentic loop invocations for this session,
+	// across all of its connections.
+	agentSem := sess.turnSem
 
 	// agentResultForwarder: drains sub-agent results from sess.resultQueue, emits
 	// an AgentCompleted event, injects the result as a user message, then re-runs

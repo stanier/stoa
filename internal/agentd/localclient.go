@@ -63,8 +63,16 @@ func (c *LocalClient) CreateSession(ctx context.Context, cfg agentproto.SessionC
 	return sessionID, nil
 }
 
-// ListSessions returns the in-memory session list.
+// ListSessions returns the session list: from Postgres when configured, so
+// sessions that aren't loaded yet are listed too, otherwise from memory.
 func (c *LocalClient) ListSessions(ctx context.Context) ([]agentproto.SessionInfo, error) {
+	if c.srv.agentDB != nil {
+		infos, err := c.srv.dbSessionInfos(ctx, "", "")
+		if err == nil {
+			return infos, nil
+		}
+		logging.Warnf("agentd: local: db: list sessions: %v", err)
+	}
 	c.srv.mu.RLock()
 	sessions := make([]*Session, 0, len(c.srv.sessions))
 	for _, sess := range c.srv.sessions {
@@ -173,6 +181,10 @@ func (c *LocalClient) ClearSession(ctx context.Context, sessionID string) error 
 	if err != nil {
 		return err
 	}
+	if !sess.tryTurn() {
+		return errTurnRunning
+	}
+	defer sess.endTurn()
 	sess.mu.Lock()
 	var kept []chat.Message
 	for _, m := range sess.messages {
@@ -181,9 +193,9 @@ func (c *LocalClient) ClearSession(ctx context.Context, sessionID string) error 
 			break
 		}
 	}
-	sess.messages = kept
-	sess.persistedMsgCount = 0
+	sess.replaceHistoryLocked(kept)
 	sess.mu.Unlock()
+	c.srv.persistSession(sess)
 	logging.Infof("agentd: local: session %s cleared", sessionID)
 	return nil
 }
@@ -198,6 +210,10 @@ func (c *LocalClient) CompactSession(ctx context.Context, sessionID string) (age
 	if err != nil {
 		return agentproto.CompactResponse{}, err
 	}
+	if !sess.tryTurn() {
+		return agentproto.CompactResponse{}, errTurnRunning
+	}
+	defer sess.endTurn()
 
 	tokenCounter := compaction.NewCharEstimateCounter()
 
@@ -237,7 +253,7 @@ func (c *LocalClient) CompactSession(ctx context.Context, sessionID string) (age
 	tokensAfter, _ := tokenCounter.CountMessages(newMessages)
 
 	sess.mu.Lock()
-	sess.messages = newMessages
+	sess.replaceHistoryLocked(newMessages)
 	sess.mu.Unlock()
 
 	c.srv.persistSession(sess)
@@ -314,6 +330,10 @@ func (c *LocalClient) RestoreMessages(ctx context.Context, sessionID string, mes
 	if err != nil {
 		return err
 	}
+	if !sess.tryTurn() {
+		return errTurnRunning
+	}
+	defer sess.endTurn()
 	sess.mu.Lock()
 	var sys []chat.Message
 	for _, m := range sess.messages {
@@ -321,8 +341,7 @@ func (c *LocalClient) RestoreMessages(ctx context.Context, sessionID string, mes
 			sys = append(sys, m)
 		}
 	}
-	sess.messages = append(sys, messages...)
-	sess.persistedMsgCount = 0
+	sess.replaceHistoryLocked(append(sys, messages...))
 	sess.mu.Unlock()
 	c.srv.persistSession(sess)
 	return nil
@@ -397,12 +416,15 @@ func (c *LocalClient) Close() error { return nil }
 
 // lookupSession retrieves a session by ID from the server's in-memory map.
 func (c *LocalClient) lookupSession(sessionID string) (*Session, error) {
-	c.srv.mu.RLock()
-	sess, ok := c.srv.sessions[sessionID]
-	c.srv.mu.RUnlock()
-	if !ok {
+	// With Postgres, sessions load on first use rather than at start-up.
+	sess, err := c.srv.acquireSession(context.Background(), sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("local: session %s: %w", sessionID, err)
+	}
+	if sess == nil {
 		return nil, fmt.Errorf("local: session %s not found", sessionID)
 	}
+	sess.release()
 	return sess, nil
 }
 
@@ -460,8 +482,9 @@ func (l *localConn) serve() {
 	// Wire per-session tools (spawn_agent, message_agent, etc.).
 	registerSubAgentTools(l.srv, l.sess, sendEvent)
 
-	// agentSem: at most one agentic loop running per session at a time.
-	agentSem := make(chan struct{}, 1)
+	// agentSem: at most one agentic loop running per session at a time,
+	// shared with every other connection to the session.
+	agentSem := l.sess.turnSem
 
 	// agentResultForwarder: drains sub-agent results from sess.resultQueue, emits
 	// an AgentCompleted event, injects the result as a user message, then re-runs

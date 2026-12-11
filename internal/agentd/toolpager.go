@@ -73,7 +73,7 @@ func (t *ReadToolResultTool) Execute(_ context.Context, params json.RawMessage) 
 	if !ok {
 		return skills.ToolResult{
 			Success: false,
-			Error:   fmt.Sprintf("no cached result with id %q (it may have been cleared by compaction)", input.ID),
+			Error:   fmt.Sprintf("no cached result with id %q (it was cleared by compaction or a session reload); call the original tool again", input.ID),
 		}, nil
 	}
 

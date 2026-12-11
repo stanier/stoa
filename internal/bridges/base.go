@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/config"
 	"github.com/stanier/stoa/internal/logging"
+	"golang.org/x/sync/singleflight"
 )
 
 // PendingPermCore holds the platform-independent state for a pending permission request.
@@ -129,6 +131,12 @@ type BaseBridge struct {
 
 	AuthCache   map[string]*AuthStatus
 	AuthCacheMu sync.Mutex
+	// authFetch makes concurrent cache misses for one identifier share a
+	// single authd request.
+	authFetch singleflight.Group
+	// authCachePruneSize is the size at which storeAuthStatus next drops
+	// expired entries (at least authCachePruneAt).
+	authCachePruneSize int
 
 	Sessions map[string]*SessionConn
 	Mu       sync.RWMutex
@@ -313,8 +321,25 @@ func (b *BaseBridge) FetchAuthStatus(ctx context.Context, identifier string) (us
 	}
 	b.AuthCacheMu.Unlock()
 
+	type answer struct {
+		userID     string
+		authorized bool
+	}
+	v, _, _ := b.authFetch.Do(identifier, func() (any, error) {
+		// Shared by every caller waiting on this identifier, so it must not
+		// end with the first caller's context. HTTPClient's timeout bounds it.
+		userID, authorized := b.fetchAuthStatus(context.WithoutCancel(ctx), identifier)
+		return answer{userID, authorized}, nil
+	})
+	a, _ := v.(answer)
+	return a.userID, a.authorized
+}
+
+// fetchAuthStatus asks authd for identifier's link status and caches the
+// answer. FetchAuthStatus calls it once per identifier at a time.
+func (b *BaseBridge) fetchAuthStatus(ctx context.Context, identifier string) (userID string, authorized bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		b.AuthdURL+b.Platform.StatusPath+"?"+b.Platform.StatusParam+"="+identifier, nil)
+		b.AuthdURL+b.Platform.StatusPath+"?"+b.Platform.StatusParam+"="+url.QueryEscape(identifier), nil)
 	if err != nil {
 		return "", false
 	}
@@ -328,9 +353,7 @@ func (b *BaseBridge) FetchAuthStatus(ctx context.Context, identifier string) (us
 
 	if resp.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, resp.Body)
-		b.AuthCacheMu.Lock()
-		b.AuthCache[identifier] = &AuthStatus{CachedAt: time.Now()}
-		b.AuthCacheMu.Unlock()
+		b.storeAuthStatus(identifier, &AuthStatus{CachedAt: time.Now()})
 		return "", false
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -357,16 +380,36 @@ func (b *BaseBridge) FetchAuthStatus(ctx context.Context, identifier string) (us
 		CachedAt:   time.Now(),
 	}
 	if result.Role != nil {
-		entry.RoleName    = result.Role.Name
+		entry.RoleName = result.Role.Name
 		entry.RolePersona = result.Role.Persona
-		entry.RoleTools   = result.Role.AllowedTools
+		entry.RoleTools = result.Role.AllowedTools
 	}
 
-	b.AuthCacheMu.Lock()
-	b.AuthCache[identifier] = entry
-	b.AuthCacheMu.Unlock()
+	b.storeAuthStatus(identifier, entry)
 
 	return result.UserID, result.Authorized
+}
+
+// authCachePruneAt is the cache size at which expired entries are dropped,
+// so a long-running bridge doesn't keep an entry for every user it has seen.
+const authCachePruneAt = 1024
+
+// storeAuthStatus caches entry for identifier, dropping expired entries once
+// the cache has grown.
+func (b *BaseBridge) storeAuthStatus(identifier string, entry *AuthStatus) {
+	b.AuthCacheMu.Lock()
+	defer b.AuthCacheMu.Unlock()
+	if len(b.AuthCache) >= max(authCachePruneAt, b.authCachePruneSize) {
+		for id, e := range b.AuthCache {
+			if time.Since(e.CachedAt) >= AuthStatusCacheTTL {
+				delete(b.AuthCache, id)
+			}
+		}
+		// Scan again only once the cache has doubled, so a cache full of
+		// live entries isn't scanned on every write.
+		b.authCachePruneSize = 2 * len(b.AuthCache)
+	}
+	b.AuthCache[identifier] = entry
 }
 
 // ResolveAccessPolicy returns the effective RolePolicy for identifier.
@@ -415,7 +458,7 @@ func (b *BaseBridge) ResolveUserID(ctx context.Context, identifier string) strin
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		b.AuthdURL+b.Platform.ResolvePath+"?"+b.Platform.StatusParam+"="+identifier, nil)
+		b.AuthdURL+b.Platform.ResolvePath+"?"+b.Platform.StatusParam+"="+url.QueryEscape(identifier), nil)
 	if err != nil {
 		return ""
 	}
@@ -547,7 +590,7 @@ func (b *BaseBridge) HandleUnlinkCommand(ctx context.Context, msg channels.Messa
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete,
-		b.AuthdURL+b.Platform.UnlinkPath+"?"+b.Platform.StatusParam+"="+identifier, nil)
+		b.AuthdURL+b.Platform.UnlinkPath+"?"+b.Platform.StatusParam+"="+url.QueryEscape(identifier), nil)
 	if err != nil {
 		_ = b.Channel.SendResponse(msg, "Error contacting auth server.", nil)
 		return
