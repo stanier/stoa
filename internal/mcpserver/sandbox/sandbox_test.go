@@ -13,7 +13,7 @@ import (
 
 func TestParseMode(t *testing.T) {
 	cases := map[string]Mode{
-		"":            ModeBestEffort,
+		"":            ModeRequired,
 		"best-effort": ModeBestEffort,
 		"Required":    ModeRequired,
 		" off ":       ModeOff,
@@ -289,7 +289,7 @@ func TestFlags(t *testing.T) {
 	fs = flag.NewFlagSet("y", flag.ContinueOnError)
 	f = RegisterFlagsOn(fs)
 	_ = fs.Parse(nil)
-	if m, _, _ := f.Parse(); m != ModeBestEffort {
+	if m, _, _ := f.Parse(); m != ModeRequired {
 		t.Errorf("default mode = %s", m)
 	}
 }

@@ -103,10 +103,9 @@ What's already in place: rootless Podman, non-root container users, CapDrop ALL,
 
 ### Landlock filesystem sandboxing ✅ done
 
-`mcp-filesystem` and `mcp-shell` restrict themselves with Landlock at startup (`internal/mcpserver/sandbox`, `github.com/landlock-lsm/go-landlock` v0.11.2). filesystem gets its root read-write and nothing else; shell gets the workspace and `/tmp` read-write plus read-only system paths and `$HOME`, and every command it runs inherits the restriction. Kernels without Landlock degrade with a warning (`-sandbox=best-effort`, the default) or refuse to start (`-sandbox=required`). Details and flags: `docs/CONTAINERIZATION.md` → Landlock Sandbox.
+`mcp-filesystem` and `mcp-shell` restrict themselves with Landlock at startup (`internal/mcpserver/sandbox`, `github.com/landlock-lsm/go-landlock` v0.11.2). filesystem gets its root read-write and nothing else; shell gets the workspace and `/tmp` read-write plus read-only system paths (and `$HOME` only with `-sandbox-home`), and every command it runs inherits the restriction. On kernels without Landlock both refuse to start by default (`-sandbox=required`); `-sandbox=best-effort` runs them unsandboxed with a warning. Details and flags: `docs/CONTAINERIZATION.md` → Landlock Sandbox.
 
 Follow-ups:
-- Turn on `-sandbox=required` in `config/config.example.yaml` once deployments are confirmed on Landlock-capable kernels.
 - Consider Landlock for the other file-touching servers (`mcp-memory`, `mcp-knowledgebase`, `mcp-attachments`), which need their data directories plus whatever their libraries read.
 - Landlock network rules (TCP/UDP ports) are deliberately not used: egress stays with container networks and squid.
 

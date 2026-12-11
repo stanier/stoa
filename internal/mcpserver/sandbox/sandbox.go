@@ -11,8 +11,9 @@
 // shell command that cds to /, still cannot touch files outside the configured
 // roots.
 //
-// Kernels without Landlock are handled by Mode: best-effort (the default) logs
-// a warning and carries on, required refuses to start, off skips it entirely.
+// Kernels without Landlock are handled by Mode: required (the default)
+// refuses to start, best-effort logs a warning and carries on, off skips it
+// entirely.
 package sandbox
 
 import (
@@ -33,22 +34,23 @@ type Mode string
 
 const (
 	// ModeBestEffort enforces as much as the kernel supports and logs a
-	// warning when Landlock is missing. This is the default.
+	// warning when Landlock is missing.
 	ModeBestEffort Mode = "best-effort"
-	// ModeRequired refuses to start unless Landlock is enforced.
+	// ModeRequired refuses to start unless Landlock is enforced. This is the
+	// default.
 	ModeRequired Mode = "required"
 	// ModeOff disables the sandbox.
 	ModeOff Mode = "off"
 )
 
-// ParseMode accepts "best-effort", "required" or "off" (case-insensitive).
-// An empty string means best-effort.
+// ParseMode accepts "required", "best-effort" or "off" (case-insensitive).
+// An empty string means required, the safest choice.
 func ParseMode(s string) (Mode, error) {
 	switch Mode(strings.ToLower(strings.TrimSpace(s))) {
-	case "", ModeBestEffort:
-		return ModeBestEffort, nil
-	case ModeRequired:
+	case "", ModeRequired:
 		return ModeRequired, nil
+	case ModeBestEffort:
+		return ModeBestEffort, nil
 	case ModeOff:
 		return ModeOff, nil
 	}
@@ -130,11 +132,12 @@ func FilesystemPolicy(root string, extra Extra) Policy {
 // (read-write), /tmp (read-write if present), a few device files and
 // read-only system paths.
 //
-// home, when not empty or "/", is granted read-only. git refuses to run when
-// ~/.gitconfig exists but cannot be read (EACCES is fatal, ENOENT is not), so
-// without it git breaks inside the sandbox. In the mcp-shell image home is an
-// empty /home/mcp; on a bare host it may hold credentials, which is why
-// mcp-shell has -sandbox-home=false.
+// home, when not empty or "/", is granted read-only. mcp-shell passes it only
+// with -sandbox-home (off by default), because a home directory may hold
+// credentials and nothing here can tell whether the server runs inside a
+// container. Without it, git still works when home has no git config, but
+// exits when ~/.gitconfig exists and cannot be read (EACCES is fatal, ENOENT
+// is not).
 func ShellPolicy(workspace, home string, extra Extra) Policy {
 	p := Policy{Name: "mcp-shell"}
 	p.Grants = append(p.Grants,
@@ -274,7 +277,7 @@ func Apply(mode Mode, p Policy) (Result, error) {
 		if mode == ModeRequired {
 			return res, fmt.Errorf("sandbox: %s and -sandbox=required", res.Reason)
 		}
-		log.Printf("sandbox: WARNING %s; %s runs WITHOUT a filesystem sandbox. Use -sandbox=required to refuse to start instead.", res.Reason, p.Name)
+		log.Printf("sandbox: WARNING %s; %s runs WITHOUT a filesystem sandbox because -sandbox=best-effort", res.Reason, p.Name)
 		return res, nil
 	}
 	res.ABI = abi
@@ -322,8 +325,8 @@ func RegisterFlags() *Flags {
 // RegisterFlagsOn is RegisterFlags for a specific FlagSet.
 func RegisterFlagsOn(fs *flag.FlagSet) *Flags {
 	f := &Flags{RO: &pathList{}, RW: &pathList{}}
-	f.Mode = fs.String("sandbox", string(ModeBestEffort),
-		"Landlock filesystem sandbox: best-effort (enforce if the kernel supports it), required (refuse to start otherwise) or off")
+	f.Mode = fs.String("sandbox", string(ModeRequired),
+		"Landlock filesystem sandbox: required (refuse to start without Landlock), best-effort (warn and run unsandboxed without it) or off")
 	fs.Var(f.RO, "sandbox-ro", "Extra path the sandbox allows read-only (repeatable or comma-separated)")
 	fs.Var(f.RW, "sandbox-rw", "Extra path the sandbox allows read-write (repeatable or comma-separated)")
 	return f

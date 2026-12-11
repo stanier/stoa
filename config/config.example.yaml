@@ -86,9 +86,10 @@ mcp:
       args:
         - -root
         - /mcp/root
-        # Landlock sandbox: best-effort (default) runs unsandboxed with a
-        # warning on kernels without Landlock; required refuses to start.
-        # - -sandbox=required
+        # Landlock sandbox: the default (-sandbox=required) refuses to start
+        # on kernels without Landlock. best-effort runs unsandboxed with a
+        # warning instead.
+        # - -sandbox=best-effort
       policies:
         - tool_pattern: "mcp_filesystem_read_*"
           rank: 0
@@ -377,9 +378,13 @@ mcp:
           target: /workspace
           read_only: false
       # Landlock confines commands to /workspace, /tmp and read-only system
-      # paths. See docs/CONTAINERIZATION.md (Landlock Sandbox) for the flags.
+      # paths, and refuses to start on kernels without Landlock. See
+      # docs/CONTAINERIZATION.md (Landlock Sandbox) for the flags.
+      # -sandbox-home lets commands read $HOME (git needs it when a
+      # ~/.gitconfig exists); only use it where $HOME holds no credentials.
       # args:
-      #   - -sandbox=required
+      #   - -sandbox=best-effort
+      #   - -sandbox-home
       policies:
         - tool_pattern: "mcp_shell_run_command"
           rank: 2

@@ -21,7 +21,7 @@ func main() {
 	timeout := flag.Int("timeout", 60, "Default command timeout in seconds")
 	maxOutput := flag.Int("max-output", 51200, "Max combined stdout+stderr bytes per command")
 	sbFlags := sandbox.RegisterFlags()
-	sbHome := flag.Bool("sandbox-home", true, "Let commands read $HOME inside the sandbox (git needs it); set false on hosts where $HOME holds credentials")
+	sbHome := flag.Bool("sandbox-home", false, "Let commands read $HOME inside the sandbox. Needed by git when ~/.gitconfig exists; only enable where $HOME holds no credentials, e.g. inside a container")
 	flag.Parse()
 
 	mcpserver.SetupLogging(*f.LogFile)
