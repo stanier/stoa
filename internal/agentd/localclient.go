@@ -502,13 +502,9 @@ func (l *localConn) serve() {
 							sendEvent(agentproto.Event{Type: agentproto.EventTypeDone, Done: &agentproto.DoneEvent{}})
 						}
 					}()
-					label := "completed"
-					if r.isError {
-						label = "error"
-					}
 					l.sess.mu.Lock()
 					l.sess.messages = append(l.sess.messages, chat.NewUserMessage(
-						fmt.Sprintf("[Agent %s %s]: %s", r.agentID, label, r.content),
+						l.srv.formatSubAgentResult(r),
 					))
 					l.sess.mu.Unlock()
 					ctx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)

@@ -404,6 +404,22 @@ permissions:
   audit_log_path: /app/logs/audit.log
   policy_file: /app/logs/permissions.yaml
 
+# Tool results from outside sources are wrapped as untrusted data for the
+# model (on by default). See docs/TOOL_SAFETY.md.
+# tool_output:
+#   mark_untrusted: true
+#   trusted_tools: ["mcp_time_*"]
+#   untrusted_tools: []
+
+# External commands that can allow, deny or rewrite a tool call before it runs.
+# hooks:
+#   pre_tool_use:
+#     - name: shell-guard
+#       matcher: "^mcp_shell_"
+#       command: ["/etc/stoa/hooks/shell-guard"]
+#       timeout: 5s
+#       fail_open: false
+
 prompts:
   override_dir: /root/.config/chat-tui/prompts
 

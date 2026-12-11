@@ -25,6 +25,7 @@ import (
 	"github.com/stanier/stoa/internal/mcp"
 	"github.com/stanier/stoa/internal/prompts"
 	"github.com/stanier/stoa/internal/skills"
+	"github.com/stanier/stoa/internal/tooltrust"
 )
 
 // Server is the agentd HTTP/WebSocket server.
@@ -49,6 +50,15 @@ type Server struct {
 
 	// loopHooks contains optional callbacks invoked during the agentic loop.
 	loopHooks LoopHooks
+
+	// Pre-tool-use command hooks from config (toolhooks.go), compiled once.
+	toolHooksOnce sync.Once
+	cmdToolHooks  []*commandToolHook
+	toolHooksErr  error
+
+	// Untrusted tool output policy (tooltrust), built once from cfg.
+	toolTrustOnce sync.Once
+	toolTrust     *tooltrust.Policy
 
 	// compactionHooks contains optional callbacks invoked around compaction events.
 	compactionHooks CompactionHooks
@@ -171,6 +181,12 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		metrics:          metrics,
 		promReg:          promReg,
 		metricsHandler:   promhttp.HandlerFor(promReg, promhttp.HandlerOpts{}),
+	}
+
+	// Compile pre-tool-use hooks now so a bad hook config stops startup
+	// instead of blocking every tool call later.
+	if err := s.initToolHooks(); err != nil {
+		return nil, err
 	}
 
 	if permsSetup != nil {
