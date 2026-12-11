@@ -207,12 +207,10 @@ func (s *Server) pauseAtBudget(sess *Session, budget int, sendEvent func(agentpr
 	}
 }
 
-// markCompacted records that compaction replaced sess.messages: the next call
-// gets a hand-off note and the next persist rewrites the stored history.
-// Called with sess.mu held.
+// markCompacted records that compaction replaced sess.messages, so the next
+// call gets a hand-off note. Called with sess.mu held.
 func markCompacted(sess *Session) {
 	sess.compactedSinceCall = true
-	sess.historyRewritten = true
 }
 
 // resetWork clears the task list and paused flag when a conversation is
@@ -240,7 +238,9 @@ func continueTurn(s *Server, sess *Session, sendEvent func(agentproto.Event)) (s
 		if r == chat.RoleSystem || r == chat.RoleSummary || r == chat.RoleNote {
 			continue
 		}
-		canContinue = r == chat.RoleUser
+		// A tool result may be stored as a user message or, with native
+		// tool-call history, as a tool message; either can be continued.
+		canContinue = r == chat.RoleUser || r == chat.RoleTool
 		break
 	}
 	sess.mu.Unlock()

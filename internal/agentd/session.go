@@ -133,10 +133,8 @@ type Session struct {
 	workDirty        bool
 
 	// compactedSinceCall is set when compaction replaced the history, so the
-	// next LLM call carries a hand-off note. historyRewritten tells
-	// persistSession to replace the stored messages instead of appending.
+	// next LLM call carries a hand-off note.
 	compactedSinceCall bool
-	historyRewritten   bool
 
 	mu sync.Mutex
 }

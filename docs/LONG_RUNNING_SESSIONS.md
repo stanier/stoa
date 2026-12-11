@@ -53,17 +53,11 @@ cleared by `/clear` (the session's step budget is kept).
 
 ## Compaction
 
-Two fixes make compaction safe for long work:
-
-- The compaction summary (`chat.RoleSummary`) used to be dropped by the LLM
-  clients, so after compaction the model saw nothing of the earlier
-  conversation. agentd and the standalone TUI now send it as a user message
-  that starts `[Summary of the earlier conversation, which was compacted]`
-  (`chat.ForModel`), and leave out the short on-screen compaction notices.
-- In DB mode, messages added after a compaction were inserted at sequence
-  numbers that already existed and silently lost, and a restart restored the
-  pre-compaction history. agentd now rewrites the session's messages in one
-  transaction after a compaction or a restore (`agentdb.ReplaceMessages`).
+The compaction summary (`chat.RoleSummary`) used to be dropped by the LLM
+clients, so after compaction the model saw nothing of the earlier
+conversation. agentd and the standalone TUI now send it as a user message
+that starts `[Summary of the earlier conversation, which was compacted]`
+(`chat.ForModel`), and leave out the short on-screen compaction notices.
 
 The first call after a compaction also gets a hand-off in the
 `<session-state>` note: the conversation was just compacted, and the task list

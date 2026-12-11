@@ -142,44 +142,6 @@ func TestRestoreFromDB_KeepsWork(t *testing.T) {
 	}
 }
 
-// Before this change, compaction shrank the in-memory history but Postgres
-// kept the old rows, and turns after it were written at seqs that already
-// existed and silently dropped. A restart brought back the pre-compaction
-// history and lost everything since.
-func TestRestoreFromDB_AfterCompaction(t *testing.T) {
-	s, _ := newRestoreDBServer(t)
-	orig := createViaHandler(t, s, asUser(httptest.NewRequest(http.MethodPost, "/sessions", strings.NewReader(`{}`)), "u1"))
-	cleanupSession(t, s.agentDB, orig.id)
-
-	for i := 0; i < 4; i++ {
-		orig.messages = append(orig.messages, chat.NewUserMessage("old question"), chat.NewAssistantMessage("old answer"))
-	}
-	s.persistSession(orig)
-
-	// Compact as the server does: system message, summary, recent messages.
-	orig.mu.Lock()
-	sys := orig.messages[0]
-	recent := orig.messages[len(orig.messages)-2:]
-	orig.messages = append([]chat.Message{sys, chat.NewSummaryMessage("they asked old questions")}, recent...)
-	orig.messages = append(orig.messages, chat.NewSummaryMessage(compactedAutoMarker))
-	markCompacted(orig)
-	orig.mu.Unlock()
-	s.persistSession(orig)
-
-	orig.messages = append(orig.messages, chat.NewUserMessage("new question"), chat.NewAssistantMessage("new answer"))
-	s.persistSession(orig)
-
-	s2, _ := newRestoreDBServer(t)
-	sess, err := s2.loadSessionFromDB(context.Background(), orig.id)
-	if err != nil || sess == nil {
-		t.Fatalf("lazy load: %v, %v", sess, err)
-	}
-	want := contents(orig.messages)
-	if got := contents(sess.messages); !reflect.DeepEqual(got, want) {
-		t.Fatalf("restored history differs:\n got %q\nwant %q", got, want)
-	}
-}
-
 func contents(msgs []chat.Message) []string {
 	var out []string
 	for _, m := range msgs {
@@ -188,29 +150,4 @@ func contents(msgs []chat.Message) []string {
 		}
 	}
 	return out
-}
-
-// ReplaceMessages runs as one transaction: when an insert fails, the old
-// history stays.
-func TestReplaceMessages_IsAtomic(t *testing.T) {
-	s, _ := newRestoreDBServer(t)
-	orig := createViaHandler(t, s, asUser(httptest.NewRequest(http.MethodPost, "/sessions", strings.NewReader(`{}`)), "u1"))
-	cleanupSession(t, s.agentDB, orig.id)
-	ctx := context.Background()
-
-	old := []chat.Message{chat.NewUserMessage("a"), chat.NewAssistantMessage("b")}
-	if err := s.agentDB.ReplaceMessages(ctx, orig.id, old); err != nil {
-		t.Fatal(err)
-	}
-	bad := []chat.Message{chat.NewUserMessage("c"), chat.NewUserMessage("invalid \xff utf-8")}
-	if err := s.agentDB.ReplaceMessages(ctx, orig.id, bad); err == nil {
-		t.Fatal("ReplaceMessages accepted invalid UTF-8")
-	}
-	got, err := s.agentDB.GetMessages(ctx, orig.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(contents(got), contents(old)) {
-		t.Fatalf("history after a failed replace = %q, want the old one", contents(got))
-	}
 }

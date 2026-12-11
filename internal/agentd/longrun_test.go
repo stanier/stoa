@@ -368,8 +368,8 @@ func TestCompaction_HandsOffTaskList(t *testing.T) {
 	}
 
 	s.maybeAutoCompact(context.Background(), sess, 5000, nil)
-	if !sess.compactedSinceCall || !sess.historyRewritten {
-		t.Fatalf("compaction not recorded: compacted=%v rewritten=%v", sess.compactedSinceCall, sess.historyRewritten)
+	if !sess.compactedSinceCall {
+		t.Fatal("compaction not recorded")
 	}
 	s.cfg.Compaction.CompactThreshold = 1 << 30 // no second compaction after the turn
 
@@ -388,5 +388,30 @@ func TestCompaction_HandsOffTaskList(t *testing.T) {
 	}
 	if sess.compactedSinceCall {
 		t.Error("hand-off note not consumed by the call")
+	}
+}
+
+// continue works when the history ends with a tool result, whether it is
+// stored as a user message or as a tool message, and not after the model's
+// reply.
+func TestContinueTurn_WhatCanBeContinued(t *testing.T) {
+	s := newTestServer(t)
+	s.llmClient = &scriptedLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "ok"} }}
+	send, _ := collectEvents()
+	for _, tc := range []struct {
+		name string
+		last chat.Message
+		want bool
+	}{
+		{"user", chat.NewUserMessage("[Tool result for x]: 1"), true},
+		{"tool", chat.NewToolResultMessage("x", "call_1", "1", true), true},
+		{"assistant", chat.NewAssistantMessage("done"), false},
+	} {
+		sess := seedSession(s, "cont-"+tc.name)
+		sess.messages = append(sess.messages, chat.NewUserMessage("go"), tc.last, chat.NewSummaryMessage(compactedAutoMarker))
+		_, _, _, _, err := continueTurn(s, sess, send)
+		if got := err != errNothingToContinue; got != tc.want {
+			t.Errorf("%s: can continue = %v (err %v), want %v", tc.name, got, err, tc.want)
+		}
 	}
 }

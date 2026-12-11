@@ -54,25 +54,9 @@ func (s *Server) persistSession(sess *Session) {
 		startSeq := sess.persistedMsgCount
 		inputToks := sess.lastInputTokens
 		outputToks := sess.totalOutputTokens
-		// Compaction replaced the history, so the stored rows no longer match
-		// it: rewrite them all. Appending above the high-water mark would hit
-		// existing seqs and be dropped by ON CONFLICT DO NOTHING.
-		rewrite := sess.historyRewritten
-		sess.historyRewritten = false
 		sess.mu.Unlock()
 
-		if rewrite {
-			if err := s.agentDB.ReplaceMessages(context.Background(), sess.id, nonSystem); err != nil {
-				logging.Warnf("agentd: db: replace messages for %s: %v", sess.id, err)
-				sess.mu.Lock()
-				sess.historyRewritten = true // try again on the next persist
-				sess.mu.Unlock()
-			} else {
-				sess.mu.Lock()
-				sess.persistedMsgCount = len(nonSystem)
-				sess.mu.Unlock()
-			}
-		} else if len(toInsert) > 0 {
+		if len(toInsert) > 0 {
 			if err := s.agentDB.InsertMessages(context.Background(), sess.id, toInsert, startSeq); err != nil {
 				logging.Warnf("agentd: db: insert messages for %s: %v", sess.id, err)
 			} else {
