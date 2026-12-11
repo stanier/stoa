@@ -351,18 +351,26 @@ func (s *Server) betweenSteps(ctx context.Context, sess *Session, lastInput, las
 	s.persistSession(sess)
 }
 
-// trailingToolResultTokens estimates the tool results at the end of the
-// history, which were added after the last LLM call.
+// trailingToolResultTokens estimates the tool results added to the history
+// since the last LLM call. A result stored as a user message
+// ("[Tool result for X]: ...") follows its call's result with no assistant
+// message in between, so only the last one is new. Tool messages (native
+// tool-call history) follow the assistant message that made the calls, so
+// every one after it is new.
 func trailingToolResultTokens(msgs []chat.Message) int {
-	n := 0
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
-		isResult := m.Role == chat.RoleTool ||
-			(m.Role == chat.RoleUser && (strings.HasPrefix(m.Content, "[Tool result for ") || strings.HasPrefix(m.Content, "[Tool error for ")))
-		if !isResult {
-			break
+	if len(msgs) == 0 {
+		return 0
+	}
+	last := msgs[len(msgs)-1]
+	if last.Role == chat.RoleUser {
+		if strings.HasPrefix(last.Content, "[Tool result for ") || strings.HasPrefix(last.Content, "[Tool error for ") {
+			return len(last.Content)/4 + 1
 		}
-		n += len(m.Content)/4 + 1
+		return 0
+	}
+	n := 0
+	for i := len(msgs) - 1; i >= 0 && msgs[i].Role == chat.RoleTool; i-- {
+		n += len(msgs[i].Content)/4 + 1
 	}
 	return n
 }

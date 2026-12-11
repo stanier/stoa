@@ -451,17 +451,60 @@ func TestCompaction_BetweenSteps(t *testing.T) {
 	}
 }
 
-func TestTrailingToolResultTokens(t *testing.T) {
-	tool := chat.NewMessage(chat.RoleTool, strings.Repeat("r", 400))
-	msgs := []chat.Message{
-		chat.NewUserMessage("[Tool result for old]: " + strings.Repeat("o", 4000)),
-		chat.NewAssistantMessage("between"),
-		chat.NewUserMessage("[Tool result for a]: " + strings.Repeat("a", 79)), // 100 chars
-		chat.NewUserMessage("[Tool error for b]: " + strings.Repeat("b", 80)),  // 100 chars
-		tool,
+// Earlier results are already in the last call's input count, so a turn
+// whose calls stay under the threshold is not compacted however many results
+// it piles up.
+func TestCompaction_BetweenStepsCountsOnlyNewResults(t *testing.T) {
+	s := newTestServer(t)
+	s.cfg.Compaction = config.CompactionConfig{Enabled: true, CompactThreshold: 500, MaxTokens: 1000, KeepRecent: 2}
+	llmc := &longRunLLM{reply: func(n int) llm.StreamChunk {
+		if n < 6 {
+			// Log a long note, then view the list: each view result repeats
+			// the notes, so the results add up to well over the threshold.
+			c := toolCall(n, `{"action":"view"}`)
+			if n == 0 {
+				c = toolCall(n, fmt.Sprintf(`{"action":"log","text":"%s"}`, strings.Repeat("z", 400)))
+			}
+			c.InputTokens = 300
+			return c
+		}
+		return llm.StreamChunk{Content: "finished", InputTokens: 300}
+	}}
+	s.llmClient = llmc
+	sess := seedSession(s, "noover")
+	send, events := collectEvents()
+	if _, _, _, _, err := handleMessage(s, sess, "go", nil, send); err != nil {
+		t.Fatal(err)
 	}
-	if got, want := trailingToolResultTokens(msgs), (100/4+1)*2+(400/4+1); got != want {
-		t.Errorf("got %d, want %d (only the results after the assistant message)", got, want)
+	for _, e := range events() {
+		if e.Type == agentproto.EventTypeCompaction {
+			t.Fatal("compacted although no call came near the threshold")
+		}
+	}
+}
+
+func TestTrailingToolResultTokens(t *testing.T) {
+	// Results stored as user messages come one per step with nothing between
+	// them, so only the last is new since the previous call.
+	userResults := []chat.Message{
+		chat.NewUserMessage("do it"),
+		chat.NewUserMessage("[Tool result for a]: " + strings.Repeat("a", 3979)), // 4000 chars
+		chat.NewUserMessage("[Tool error for b]: " + strings.Repeat("b", 80)),    // 100 chars
+	}
+	if got, want := trailingToolResultTokens(userResults), 100/4+1; got != want {
+		t.Errorf("user-message results: got %d, want %d (the last result only)", got, want)
+	}
+	// Tool messages follow the assistant message that made the calls; all of
+	// them are new.
+	call := chat.NewAssistantMessage("")
+	toolMsgs := []chat.Message{
+		chat.NewMessage(chat.RoleTool, strings.Repeat("o", 4000)),
+		call,
+		chat.NewMessage(chat.RoleTool, strings.Repeat("r", 400)),
+		chat.NewMessage(chat.RoleTool, strings.Repeat("s", 400)),
+	}
+	if got, want := trailingToolResultTokens(toolMsgs), (400/4+1)*2; got != want {
+		t.Errorf("tool messages: got %d, want %d (those after the assistant message)", got, want)
 	}
 	if got := trailingToolResultTokens([]chat.Message{chat.NewUserMessage("hi")}); got != 0 {
 		t.Errorf("plain user message counted: %d", got)
