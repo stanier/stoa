@@ -8,8 +8,9 @@ import (
 )
 
 const (
-	// AgenticLoopTimeout is the default bound on one turn in wall time
-	// (agentd.turn_timeout; config.DefaultAgentdTurnTimeout). Sub-agents use it as is.
+	// AgenticLoopTimeout is the default bound on one turn in wall time, and
+	// on a sub-agent's run. Server.turnTimeout reads agentd.turn_timeout;
+	// see config.DefaultAgentdTurnTimeout.
 	AgenticLoopTimeout = 5 * time.Minute
 	// MCPConnectTimeout is the timeout for MCP server connection during startup.
 	MCPConnectTimeout = 30 * time.Second
@@ -21,9 +22,8 @@ const (
 
 // internal aliases so the rest of the package can use the old unqualified names.
 const (
-	agenticLoopTimeout = AgenticLoopTimeout
-	mcpConnectTimeout  = MCPConnectTimeout
-	maxIterations      = MaxIterations
+	mcpConnectTimeout = MCPConnectTimeout
+	maxIterations     = MaxIterations
 )
 
 // systemMessage creates a system chat.Message from the given prompt text.
