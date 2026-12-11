@@ -39,8 +39,6 @@ are done. Also done:
 - **Bridge auth lookups**: concurrent cache misses for one user share one authd
   request, expired entries are pruned, and identifiers are URL-escaped (a
   plus-addressed email used to arrive at authd with a space).
-- **Old tool results are cleared** from what the model is sent once they pass
-  200 KB (`agentd.tool_result_clearing`), keeping the stored history whole.
 
 ### Full re-render on every viewport update
 **File:** `internal/ui/view.go` (markdown rendering)

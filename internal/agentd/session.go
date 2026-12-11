@@ -69,12 +69,6 @@ type Session struct {
 	historyGen   uint64
 	persistedGen uint64
 
-	// clearedTools is how many of the oldest tool results are sent to the
-	// model as a short note instead of in full (see toolclear.go), for
-	// history generation clearedGen.
-	clearedTools int
-	clearedGen   uint64
-
 	// turnSem allows one agentic loop at a time on this session. It lives on
 	// the session, not the connection, so a second tab or a reconnect while a
 	// turn is running can't start a second loop on the same history.
