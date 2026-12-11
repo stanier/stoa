@@ -48,10 +48,11 @@ func handleMessage(
 	// error, and the session takes the next message as usual.
 	ctx, endTurn := sess.startTurn(ctx)
 	defer endTurn()
-	content, thinking, inTokens, outTokens, err := runAgenticLoop(ctx, s, sess, sendEvent)
+	reply := &streamedReply{send: sendEvent}
+	content, thinking, inTokens, outTokens, err := runAgenticLoop(ctx, s, sess, reply.sendEvent)
 	if err != nil && stoppedByUser(ctx) {
 		logging.Infof("agentd: turn stopped by the user (session %s)", sess.id)
-		err = nil
+		content, err = reply.keepStopped(sess), nil
 	}
 	return content, thinking, inTokens, outTokens, err
 }

@@ -50,8 +50,10 @@ func TestStopTurn_EndsRunningTurnWithoutError(t *testing.T) {
 	}
 
 	done := make(chan error, 1)
+	var shown string
 	go func() {
-		_, _, _, _, err := handleMessage(s, sess, "write a long essay", nil, func(agentproto.Event) {})
+		content, _, _, _, err := handleMessage(s, sess, "write a long essay", nil, func(agentproto.Event) {})
+		shown = content
 		done <- err
 	}()
 
@@ -73,6 +75,28 @@ func TestStopTurn_EndsRunningTurnWithoutError(t *testing.T) {
 	}
 	if sess.stopTurn() {
 		t.Error("stopTurn still sees a turn after it ended")
+	}
+	// What was said before the stop stays on screen and in the history,
+	// marked as cut off.
+	if shown != "partial" {
+		t.Errorf("done content = %q, want the streamed text", shown)
+	}
+	last := sess.messages[len(sess.messages)-1]
+	if last.Role != chat.RoleAssistant || last.Content != "partial"+stoppedNote {
+		t.Errorf("last history message = %s %q", last.Role, last.Content)
+	}
+}
+
+func TestStreamedReply_StopBetweenRepliesAddsNothing(t *testing.T) {
+	sess := &Session{}
+	r := &streamedReply{send: func(agentproto.Event) {}}
+	r.sendEvent(agentproto.Event{Type: agentproto.EventTypeChunk, Chunk: &agentproto.ChunkEvent{Content: "let me check"}})
+	r.sendEvent(agentproto.Event{Type: agentproto.EventTypeToolInvoked})
+	if got := r.keepStopped(sess); got != "let me check" {
+		t.Errorf("done content = %q, want the last reply", got)
+	}
+	if len(sess.messages) != 0 {
+		t.Errorf("history gained %d messages", len(sess.messages))
 	}
 }
 
