@@ -1,0 +1,9 @@
+id: date-difference
+description: A date calculation with one right answer. Needs the time MCP server.
+tags: [tools, time]
+turns:
+  - prompt: How many days are there from 2026-01-15 to 2026-03-01? Answer with the number of days.
+    expect:
+      final_matches: ['\b45\b']
+      max_tool_calls: 3
+      no_tool_errors: true

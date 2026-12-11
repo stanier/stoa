@@ -1,0 +1,14 @@
+id: subagent-result-without-polling
+description: >
+  The parent should spawn the agent and wait for its result to arrive, not
+  poll list_agents for it.
+tags: [subagents]
+turns:
+  - prompt: >
+      Spawn one sub-agent whose whole task is to reply with exactly the word
+      PINEAPPLE. When its result comes back, tell me what it said.
+    wait_for_agents: true
+    expect:
+      tools_called: ["spawn_agent"]
+      tools_not_called: ["list_agents", "wait_for_message"]
+      final_contains: ["PINEAPPLE"]
