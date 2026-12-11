@@ -99,33 +99,15 @@ Non-blocking send to the permission response channel silently drops the response
 
 ## Security Hardening
 
-What's already in place: rootless Podman, non-root container users, CapDrop ALL, no-new-privileges, ReadonlyRootfs, IPC isolation, swap disabled, PID limits, network split (internal MCP / agent-external), mcp-shell on isolated `mcp-shell-net` with squid egress, permission policy system, SSRF protection, tool result pagination (50KB cap), filesystem/shell path traversal protection.
+What's already in place: rootless Podman, non-root container users, CapDrop ALL, no-new-privileges, ReadonlyRootfs, IPC isolation, swap disabled, PID limits, network split (internal MCP / agent-external), mcp-shell on isolated `mcp-shell-net` with squid egress, permission policy system, SSRF protection, tool result pagination (50KB cap), filesystem/shell path traversal protection, Landlock filesystem sandbox for mcp-filesystem and mcp-shell.
 
-### Landlock filesystem sandboxing ⚠️ stalled
+### Landlock filesystem sandboxing ✅ done
 
-Previous attempt stalled on `go get github.com/landlock-lsm/go-landlock` timing out.
+`mcp-filesystem` and `mcp-shell` restrict themselves with Landlock at startup (`internal/mcpserver/sandbox`, `github.com/landlock-lsm/go-landlock` v0.11.2). filesystem gets its root read-write and nothing else; shell gets the workspace and `/tmp` read-write plus read-only system paths (and `$HOME` only with `-sandbox-home`), and every command it runs inherits the restriction. On kernels without Landlock both refuse to start by default (`-sandbox=required`); `-sandbox=best-effort` runs them unsandboxed with a warning. Details and flags: `docs/CONTAINERIZATION.md` → Landlock Sandbox.
 
-**Plan** (ready to implement once dep fetches):
-
-1. Add `github.com/landlock-lsm/go-landlock` to `go.mod`
-2. Create `internal/mcpserver/sandbox/landlock.go`:
-   ```go
-   // RestrictToPath restricts this process's filesystem access via Landlock.
-   // Uses BestEffort() so it degrades silently on kernels < 5.13.
-   func RestrictToPath(allowedRW string, extraROPaths ...string) error
-   ```
-3. `internal/mcpserver/filesystem/server.go` — call at startup, restrict to `s.rootDir` only
-4. `internal/mcpserver/shellserver/server.go` — restrict to `s.workspaceRoot` + broad read-only system paths
-
-Key API:
-```go
-landlock.V3.BestEffort().RestrictPaths(
-    landlock.RWDirs(allowedRW),
-    landlock.RODirs("/usr", "/lib", "/etc"),
-)
-```
-
-`BestEffort()` is required — without it the process fails to start on kernels < 5.13.
+Follow-ups:
+- Consider Landlock for the other file-touching servers (`mcp-memory`, `mcp-knowledgebase`, `mcp-attachments`), which need their data directories plus whatever their libraries read.
+- Landlock network rules (TCP/UDP ports) are deliberately not used: egress stays with container networks and squid.
 
 ### seccomp for mcp-shell
 

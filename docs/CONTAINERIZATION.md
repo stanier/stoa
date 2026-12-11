@@ -363,6 +363,27 @@ securityContext:
     - ALL
 ```
 
+### Landlock Sandbox (mcp-filesystem, mcp-shell)
+
+Inside the container, `mcp-filesystem` and `mcp-shell` also restrict themselves with [Landlock](https://docs.kernel.org/userspace-api/landlock.html) (Linux 5.13+) before serving any request. The restriction is enforced by the kernel, covers every command `mcp-shell` runs, and cannot be lifted by the process.
+
+| Server | Read-write | Read-only |
+|--------|-----------|-----------|
+| mcp-filesystem | `-root` | nothing else |
+| mcp-shell | `-workspace`, `/tmp`, `/dev/null`, `/dev/zero`, `/dev/full` | `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/proc`, `/dev/random`, `/dev/urandom`, and `$HOME` only with `-sandbox-home` |
+
+Everything else is denied: `ls /` inside `mcp-shell` fails with "Permission denied". Network access is not restricted by Landlock; that stays with the container networks and the squid egress proxy.
+
+Flags (both servers, add them under `args:` in the MCP server config):
+
+- `-sandbox=required` (default): refuse to start unless Landlock is enforced
+- `-sandbox=best-effort`: enforce what the kernel supports; on a kernel without Landlock (or on macOS), log `sandbox: WARNING Landlock is not available ...` and run unsandboxed
+- `-sandbox=off`: disable the sandbox
+- `-sandbox-ro PATH` / `-sandbox-rw PATH`: allow extra paths (repeatable or comma-separated); a missing extra path is a startup error
+- `-sandbox-home` (mcp-shell only, default off): let commands read `$HOME`. Off by default because a home directory can hold credentials and the server can't tell whether it runs in a container. git works without it as long as `$HOME` has no git config (true for the image's `/home/mcp`), but exits when `~/.gitconfig` exists and can't be read. Turn it on only where `$HOME` holds nothing sensitive, such as inside the mcp-shell container
+
+The startup log line `sandbox: Landlock enforced for mcp-shell (kernel ABI vN): rw=[...] ro=[...]` shows exactly what was allowed. Podman's and Docker's default seccomp profiles both allow the Landlock syscalls.
+
 ### Network Isolation
 
 MCP containers run on isolated network:

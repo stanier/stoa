@@ -53,6 +53,8 @@ mcp:
 
 - `-root` (string): Root directory for filesystem operations (default: ".")
 - `-log` (string): Log file path (default: logs to stderr)
+- `-sandbox` (string): Landlock filesystem sandbox: `required` (default), `best-effort` or `off`. See [Security](#security)
+- `-sandbox-ro` / `-sandbox-rw` (paths): Extra paths the sandbox allows read-only / read-write. Repeatable or comma-separated
 
 ## Available Tools
 
@@ -150,7 +152,8 @@ echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file"
 - **Path Validation**: All paths are validated to ensure they stay within the root directory
 - **No Directory Traversal**: `../` sequences are cleaned and validated
 - **Explicit Root**: Root directory must be explicitly specified
-- **Same Permissions**: Runs with the same permissions as the parent process
+- **Landlock sandbox**: On Linux 5.13+ the process restricts itself with [Landlock](https://docs.kernel.org/userspace-api/landlock.html) right after startup, so the kernel refuses any file access outside the root, even through a symlink or a bug in the path checks. The startup log says `sandbox: Landlock enforced ...` with the allowed paths. On kernels without Landlock (and on macOS or Windows) the default `-sandbox=required` refuses to start; `-sandbox=best-effort` logs a warning and runs unsandboxed instead, and `-sandbox=off` disables it
+- **Same Permissions**: Otherwise runs with the same permissions as the parent process
 
 ## Architecture
 
@@ -167,7 +170,7 @@ tail -f /tmp/mcp-fs.log
 ```
 
 **Common issues:**
-- **Permission denied**: Check that the root directory exists and is readable
+- **Permission denied**: Check that the root directory exists and is readable. If the root is reached through a symlink or bind mount that the server can't see at startup, add the real path with `-sandbox-rw`
 - **Path escapes root**: Ensure paths don't use `../` to escape
 - **Tool not found**: Verify tool name matches exactly (case-sensitive)
 

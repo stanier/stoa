@@ -65,6 +65,10 @@ func NewServer(rootDir, name, version string) (*Server, error) {
 	return s, nil
 }
 
+// RootDir returns the absolute, symlink-resolved root the server confines
+// itself to. cmd/mcp-filesystem hands it to the Landlock sandbox.
+func (s *Server) RootDir() string { return s.rootDir }
+
 // ListTools returns all available tools
 func (s *Server) ListTools(ctx context.Context) ([]mcpserver.Tool, error) {
 	return []mcpserver.Tool{
