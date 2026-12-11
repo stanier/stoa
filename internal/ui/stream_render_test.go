@@ -10,11 +10,7 @@ import (
 	"github.com/stanier/stoa/internal/chat"
 )
 
-type fakeConn struct{ events chan agentproto.Event }
-
-func (c *fakeConn) Send(agentproto.ClientMessage) error { return nil }
-func (c *fakeConn) Events() <-chan agentproto.Event     { return c.events }
-func (c *fakeConn) Close() error                        { return nil }
+// fakeConn is declared in longrun_test.go (PR 15).
 
 func streamTestModel(t *testing.T, earlier int) Model {
 	t.Helper()
