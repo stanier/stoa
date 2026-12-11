@@ -41,10 +41,17 @@ is set. Actions:
 | `update` | Changes one task's `status` (`todo`, `in_progress`, `done`, `blocked`, `dropped`). `done` needs `evidence`; `dropped` needs a `note` |
 | `log` | Appends a progress note (the last 50 are kept, older ones are counted) |
 
-On every LLM call agentd appends a `<session-state>` note to the last user
-message (or adds one) with the open tasks, the ids of finished ones, the last
-five progress notes, and a warning when few calls are left. Nothing is added
-when there is nothing to say, so the history is not copied on every call.
+On every LLM call agentd adds a `<session-state>` note as a final user
+message with the open tasks, the ids of finished ones, the last five progress
+notes, and a warning when few calls are left. Nothing is added when there is
+nothing to say, so the history is not copied on every call. The note is never
+stored and never edited into an earlier message, so the messages before it are
+byte-identical from one call to the next.
+
+With prompt caching (PR #22), a cache breakpoint on the note itself is wasted:
+the next call has no note at that position. When both land, the breakpoint
+should go on the last message before the note. That is a small follow-up in
+`applyPromptCaching` (skip a trailing session-state message), not done here.
 
 The list is stored with the session: in DB mode in the `agentd_session_work`
 table (migration 00018), in file mode as `work` in the session file. It is
@@ -68,7 +75,7 @@ is authoritative over the summary.
 - In a test, use a fake `llm.Client` that always returns a tool call (see
   `longRunLLM` in `internal/agentd/longrun_test.go`) and set
   `SessionConfig.MaxSteps` to 2. Expect two LLM calls, then `step_budget` and
-  `done`. Send `continue` and expect the next call's last user message to hold
+  `done`. Send `continue` and expect the next call's last message to hold
   a `<session-state>` note that says the previous turn stopped at its budget,
   and `task_list` among the offered tools.
 - By hand, set `agentd.max_steps: 3` and ask for something that takes several
