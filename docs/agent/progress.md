@@ -17,6 +17,14 @@ the next step you'd take. Don't paste logs; link the commit, PR or test.
   bugs found in this path.
 - Not covered: the Svelte UI in a real browser.
 
+## 2026-12-11 · save new sessions in file mode
+
+- File-backed agentd now writes a session's file when the session is
+  created, so a session that is created but not used before a restart
+  survives it (Postgres mode already saved on create).
+- Verified by `TestAgentd_NewSessionSurvivesRestart` (file and Postgres), no
+  longer a known bug; it now also checks the restored session answers.
+
 ## 2026-12-11 · e2e harness, feature list, startup routine
 
 - Added `e2e/`: a scripted OpenAI-compatible fake model (`e2e/fakellm`) and

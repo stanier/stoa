@@ -83,6 +83,14 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 		s.persistWork(r.Context(), sess)
 	}
+	// Write the session file now too, so a session that is created but not
+	// used before a restart still exists afterwards (the DB path above
+	// already saves it on create).
+	if s.cfg != nil && s.cfg.Agentd.SessionDir != "" {
+		if err := saveSession(s.cfg.Agentd.SessionDir, sess); err != nil {
+			logging.Warnf("agentd: persist new session %s: %v", sessionID, err)
+		}
+	}
 
 	logging.Infof("agentd: created session %s (persona=%q, source=%q, user=%q)", sessionID, req.Persona, req.Source, req.UserID)
 	s.metrics.sessionsCreated.WithLabelValues(req.Source, req.Persona).Inc()
