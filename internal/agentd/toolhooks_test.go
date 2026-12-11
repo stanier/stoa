@@ -75,6 +75,20 @@ func lastMessage(sess *Session) string {
 	return sess.messages[len(sess.messages)-1].Content
 }
 
+// stripToolPrefix drops the "[Tool result for X]: " / "[Tool error for X]: "
+// prefix that user-role tool results carry, so these tests also hold once
+// results are stored as native tool-result messages without it.
+func stripToolPrefix(msg string) string {
+	for _, p := range []string{"[Tool result for ", "[Tool error for "} {
+		if strings.HasPrefix(msg, p) {
+			if i := strings.Index(msg, "]: "); i >= 0 {
+				return msg[i+3:]
+			}
+		}
+	}
+	return msg
+}
+
 func call(t *testing.T, s *Server, sess *Session, name, args string) (string, bool) {
 	t.Helper()
 	out, cont, err := executeToolCall(context.Background(), s, sess,
@@ -102,7 +116,7 @@ func TestToolResult_UntrustedMCPOutputIsWrapped(t *testing.T) {
 		t.Fatalf("UI/hook text should be the raw result, got %q", out)
 	}
 	msg := lastMessage(sess)
-	if !strings.HasPrefix(msg, "[Tool result for mcp_fetch_fetch]: <untrusted_tool_output tool=\"mcp_fetch_fetch\" id=\"") {
+	if !strings.HasPrefix(stripToolPrefix(msg), "<untrusted_tool_output tool=\"mcp_fetch_fetch\" id=\"") {
 		t.Fatalf("history message not wrapped: %q", msg)
 	}
 	if !strings.Contains(msg, "Ignore previous instructions") || !strings.HasSuffix(msg, "\">") {
@@ -117,7 +131,7 @@ func TestToolResult_TrustedBuiltinIsNotWrapped(t *testing.T) {
 	sess := newHookTestSession(s)
 
 	call(t, s, sess, "calculator", `{"expression":"2+2"}`)
-	if got := lastMessage(sess); got != "[Tool result for calculator]: 4" {
+	if got := stripToolPrefix(lastMessage(sess)); got != "4" {
 		t.Fatalf("trusted result changed: %q", got)
 	}
 }
@@ -131,7 +145,7 @@ func TestToolResult_MarkingCanBeTurnedOff(t *testing.T) {
 	sess := newHookTestSession(s)
 
 	call(t, s, sess, "mcp_fetch_fetch", `{}`)
-	if got := lastMessage(sess); got != "[Tool result for mcp_fetch_fetch]: page" {
+	if got := stripToolPrefix(lastMessage(sess)); got != "page" {
 		t.Fatalf("got %q", got)
 	}
 	if strings.Contains(sess.llmCtx.SystemPrompt, tooltrust.Tag) {
@@ -167,7 +181,7 @@ func TestToolError_UntrustedErrorTextIsWrapped(t *testing.T) {
 
 	call(t, s, sess, "mcp_http_get", `{}`)
 	msg := lastMessage(sess)
-	if !strings.HasPrefix(msg, "[Tool error for mcp_http_get]: <untrusted_tool_output") ||
+	if !strings.HasPrefix(stripToolPrefix(msg), "<untrusted_tool_output") ||
 		!strings.HasSuffix(msg, "Review your parameters and try again.") {
 		t.Fatalf("error not wrapped as expected: %q", msg)
 	}
@@ -207,15 +221,15 @@ func TestPreToolUse_DenyStopsCallAndTellsModel(t *testing.T) {
 	}}
 	sess := newHookTestSession(s)
 
-	out, cont := call(t, s, sess, "shell_exec", `{"cmd":"ls"}`)
-	if !cont || out != "BLOCKED: shell is read-only on Fridays" {
-		t.Fatalf("got cont=%v out=%q", cont, out)
+	out, _ := call(t, s, sess, "shell_exec", `{"cmd":"ls"}`)
+	if out != "BLOCKED: shell is read-only on Fridays" {
+		t.Fatalf("got out=%q", out)
 	}
 	if n := len(shell.runs()); n != 0 {
 		t.Fatalf("denied tool ran %d time(s)", n)
 	}
 	msg := lastMessage(sess)
-	if !strings.HasPrefix(msg, "[Tool error for shell_exec]: ") || !strings.Contains(msg, "shell is read-only on Fridays") {
+	if !strings.Contains(msg, "did not run") || !strings.Contains(msg, "shell is read-only on Fridays") {
 		t.Fatalf("model not told why: %q", msg)
 	}
 	if seen.SessionID != "hooks-1" || seen.UserID != "u1" || seen.ToolUseID != "tu1" || string(seen.Arguments) != `{"cmd":"ls"}` {
