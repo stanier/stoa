@@ -2,6 +2,8 @@ package agentd
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -39,7 +41,7 @@ func (b *blockingLLM) StreamMessage(ctx context.Context, _ []chat.Message, _ []l
 	}()
 	return ch, nil
 }
-func (b *blockingLLM) ListModels(context.Context) ([]string, error)          { return nil, nil }
+func (b *blockingLLM) ListModels(context.Context) ([]string, error)           { return nil, nil }
 func (b *blockingLLM) ListModelInfo(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 
 func dialSession(t *testing.T, url string) *websocket.Conn {
@@ -193,4 +195,50 @@ func TestTurnLock_ACPRunGivesUpWhenCancelled(t *testing.T) {
 	if run.Status != ACPRunStatusFailed || !strings.Contains(run.Error, "running turn") {
 		t.Fatalf("run = %q %q, want failed while waiting for the running turn", run.Status, run.Error)
 	}
+}
+
+// Clear, compact and restore rewrite the history, so they refuse while a
+// turn is running instead of losing what the turn appends.
+func TestTurnLock_HistoryRewritesRefuseDuringTurn(t *testing.T) {
+	s := newTestServer(t)
+	sess := seedSession(s, "rewrite")
+	c := NewLocalClient(s)
+	ctx := context.Background()
+
+	sess.turnSem <- struct{}{} // a turn is running
+
+	for name, h := range map[string]func(http.ResponseWriter, *http.Request, *Session){
+		"clear":   s.handleClearSession,
+		"compact": s.handleCompactSession,
+		"restore": s.handleRestoreMessages,
+	} {
+		rec := httptest.NewRecorder()
+		h(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"messages":[]}`)), sess)
+		if rec.Code != http.StatusConflict {
+			t.Errorf("%s during a turn: status %d, want 409", name, rec.Code)
+		}
+	}
+	if err := c.ClearSession(ctx, sess.id); !errors.Is(err, errTurnRunning) {
+		t.Errorf("LocalClient clear: %v, want errTurnRunning", err)
+	}
+	if _, err := c.CompactSession(ctx, sess.id); err == nil {
+		t.Error("LocalClient compact ran during a turn")
+	}
+	if err := c.RestoreMessages(ctx, sess.id, nil); !errors.Is(err, errTurnRunning) {
+		t.Errorf("LocalClient restore: %v, want errTurnRunning", err)
+	}
+
+	<-sess.turnSem // turn over
+	if err := c.ClearSession(ctx, sess.id); err != nil {
+		t.Fatalf("clear after the turn: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	s.handleClearSession(rec, httptest.NewRequest(http.MethodPost, "/", nil), sess)
+	if rec.Code >= 400 {
+		t.Fatalf("HTTP clear after the turn: %d %s", rec.Code, rec.Body.String())
+	}
+	if !sess.tryTurn() {
+		t.Fatal("turn lock left held after a rewrite")
+	}
+	sess.endTurn()
 }

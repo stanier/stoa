@@ -2,6 +2,7 @@ package agentd
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/stanier/stoa/internal/chat"
 )
@@ -58,7 +59,7 @@ func (s *Server) toolResultsViewLocked(sess *Session, msgs []chat.Message) []cha
 
 	total := 0
 	for _, m := range msgs {
-		if m.Role == chat.RoleTool {
+		if isToolResult(m) {
 			total++
 		}
 	}
@@ -66,7 +67,7 @@ func (s *Server) toolResultsViewLocked(sess *Session, msgs []chat.Message) []cha
 		// Bytes of the results that could be cleared but aren't yet.
 		pending, n := 0, 0
 		for _, m := range msgs {
-			if m.Role != chat.RoleTool {
+			if !isToolResult(m) {
 				continue
 			}
 			if n >= sess.clearedTools && n < total-keep {
@@ -86,15 +87,46 @@ func (s *Server) toolResultsViewLocked(sess *Session, msgs []chat.Message) []cha
 	copy(view, msgs)
 	n := 0
 	for i := range view {
-		if view[i].Role != chat.RoleTool {
+		if !isToolResult(view[i]) {
 			continue
 		}
-		if n < sess.clearedTools && len(view[i].Content) > len(clearedNote) {
-			view[i].Content = fmt.Sprintf(clearedNote, len(view[i].Content))
+		if n < sess.clearedTools {
+			view[i].Content = clearedContent(view[i])
 		}
 		n++
 	}
 	return view
+}
+
+// toolResultPrefix starts the user message the loop appends for a tool's
+// result (executeToolCall). Tool errors are short and stay as they are.
+const toolResultPrefix = "[Tool result for "
+
+// isToolResult reports whether m carries a tool's output: a tool-role
+// message, or the user message the agentd loop writes for a result.
+func isToolResult(m chat.Message) bool {
+	if m.Role == chat.RoleTool {
+		return true
+	}
+	return m.Role == chat.RoleUser && strings.HasPrefix(m.Content, toolResultPrefix)
+}
+
+// clearedContent is what a cleared result is sent as. It keeps the tool name
+// (in the loop's own format for user-message results) so the model knows
+// which call it was.
+func clearedContent(m chat.Message) string {
+	note := fmt.Sprintf(clearedNote, len(m.Content))
+	if len(note) >= len(m.Content) {
+		return m.Content
+	}
+	if m.Role == chat.RoleUser {
+		rest := strings.TrimPrefix(m.Content, toolResultPrefix)
+		if name, _, ok := strings.Cut(rest, "]: "); ok && !strings.Contains(name, "\n") {
+			return toolResultPrefix + name + "]: " + note
+		}
+		return note
+	}
+	return note
 }
 
 const clearedNote = "[Older tool result cleared to save context (%d bytes). Call the tool again if you need it.]"

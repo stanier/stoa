@@ -134,6 +134,9 @@ type BaseBridge struct {
 	// authFetch makes concurrent cache misses for one identifier share a
 	// single authd request.
 	authFetch singleflight.Group
+	// authCachePruneSize is the size at which storeAuthStatus next drops
+	// expired entries (at least authCachePruneAt).
+	authCachePruneSize int
 
 	Sessions map[string]*SessionConn
 	Mu       sync.RWMutex
@@ -323,7 +326,9 @@ func (b *BaseBridge) FetchAuthStatus(ctx context.Context, identifier string) (us
 		authorized bool
 	}
 	v, _, _ := b.authFetch.Do(identifier, func() (any, error) {
-		userID, authorized := b.fetchAuthStatus(ctx, identifier)
+		// Shared by every caller waiting on this identifier, so it must not
+		// end with the first caller's context. HTTPClient's timeout bounds it.
+		userID, authorized := b.fetchAuthStatus(context.WithoutCancel(ctx), identifier)
 		return answer{userID, authorized}, nil
 	})
 	a, _ := v.(answer)
@@ -375,9 +380,9 @@ func (b *BaseBridge) fetchAuthStatus(ctx context.Context, identifier string) (us
 		CachedAt:   time.Now(),
 	}
 	if result.Role != nil {
-		entry.RoleName    = result.Role.Name
+		entry.RoleName = result.Role.Name
 		entry.RolePersona = result.Role.Persona
-		entry.RoleTools   = result.Role.AllowedTools
+		entry.RoleTools = result.Role.AllowedTools
 	}
 
 	b.storeAuthStatus(identifier, entry)
@@ -394,12 +399,15 @@ const authCachePruneAt = 1024
 func (b *BaseBridge) storeAuthStatus(identifier string, entry *AuthStatus) {
 	b.AuthCacheMu.Lock()
 	defer b.AuthCacheMu.Unlock()
-	if len(b.AuthCache) >= authCachePruneAt {
+	if len(b.AuthCache) >= max(authCachePruneAt, b.authCachePruneSize) {
 		for id, e := range b.AuthCache {
 			if time.Since(e.CachedAt) >= AuthStatusCacheTTL {
 				delete(b.AuthCache, id)
 			}
 		}
+		// Scan again only once the cache has doubled, so a cache full of
+		// live entries isn't scanned on every write.
+		b.authCachePruneSize = 2 * len(b.AuthCache)
 	}
 	b.AuthCache[identifier] = entry
 }

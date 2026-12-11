@@ -93,6 +93,13 @@ func (s *Server) handleClearSession(w http.ResponseWriter, r *http.Request, sess
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// History rewrites wait for no turn: one running now would append to
+	// the old history, and its messages would be lost.
+	if !sess.tryTurn() {
+		http.Error(w, errTurnRunning.Error(), http.StatusConflict)
+		return
+	}
+	defer sess.endTurn()
 
 	sess.mu.Lock()
 	// Keep only the leading system message (contains the system prompt + tool list).
@@ -307,6 +314,13 @@ func (s *Server) handleCompactSession(w http.ResponseWriter, r *http.Request, se
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// History rewrites wait for no turn: one running now would append to
+	// the old history, and its messages would be lost.
+	if !sess.tryTurn() {
+		http.Error(w, errTurnRunning.Error(), http.StatusConflict)
+		return
+	}
+	defer sess.endTurn()
 
 	if !s.cfg.Compaction.Enabled {
 		http.Error(w, "compaction is not enabled", http.StatusBadRequest)
@@ -531,6 +545,13 @@ func (s *Server) handleRestoreMessages(w http.ResponseWriter, r *http.Request, s
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// History rewrites wait for no turn: one running now would append to
+	// the old history, and its messages would be lost.
+	if !sess.tryTurn() {
+		http.Error(w, errTurnRunning.Error(), http.StatusConflict)
+		return
+	}
+	defer sess.endTurn()
 
 	var msgs []chat.Message
 	if err := json.NewDecoder(r.Body).Decode(&msgs); err != nil {

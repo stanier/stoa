@@ -115,6 +115,15 @@ func TestEvict_KeepsSessionsInUse(t *testing.T) {
 			t.Fatal("evicted an ACP session")
 		}
 	})
+	t.Run("sub-agent running", func(t *testing.T) {
+		s, sess := newEvictDBSession(t)
+		sess.mu.Lock()
+		sess.subAgents = map[string]*SubAgent{"a": {id: "a", status: SubAgentStatusRunning}}
+		sess.mu.Unlock()
+		if s.evictIdleSessions(later, time.Hour) != 0 {
+			t.Fatal("evicted a session with a running sub-agent")
+		}
+	})
 	t.Run("recently used", func(t *testing.T) {
 		s, sess := newEvictDBSession(t)
 		sess.acquire()
@@ -231,5 +240,19 @@ func TestStartup_DBSessionsLoadOnFirstUse(t *testing.T) {
 	defer got.release()
 	if n := len(nonSystemContents(got)); n != 4 {
 		t.Fatalf("loaded %d messages, want 4", n)
+	}
+}
+
+// Finished sub-agents stay listed but don't pin the session in memory.
+func TestEvict_FinishedSubAgentsDontPinSession(t *testing.T) {
+	s, sess := newEvictDBSession(t)
+	sess.mu.Lock()
+	sess.subAgents = map[string]*SubAgent{
+		"a": {id: "a", status: SubAgentStatusCompleted},
+		"b": {id: "b", status: SubAgentStatusCancelled},
+	}
+	sess.mu.Unlock()
+	if s.evictIdleSessions(time.Now().Add(2*time.Hour), time.Hour) != 1 || inMemory(s, sess.id) {
+		t.Fatal("finished sub-agents kept the session in memory")
 	}
 }
