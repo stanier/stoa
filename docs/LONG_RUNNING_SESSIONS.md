@@ -13,7 +13,7 @@ A turn may make `max_steps` LLM calls (each usually followed by one tool call).
 The budget comes from, in order: the session's `SessionConfig.max_steps`, the
 persona's `max_steps`, `agentd.max_steps`, then 10. Every budget is capped by
 `agentd.max_steps_limit` (default 200). A whole turn is also bounded by
-`agentd.turn_timeout` (default 5m).
+`agentd.turn_timeout` (default 5m), and so is each sub-agent's run.
 
 When a turn uses its whole budget while the model still wants tools, agentd
 does not end silently any more. It sends a `step_budget` event
