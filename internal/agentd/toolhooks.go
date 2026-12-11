@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -88,7 +89,7 @@ func newCommandToolHooks(cfgs []config.ToolHookConfig) ([]*commandToolHook, erro
 			failOpen: c.FailOpen,
 		}
 		if h.name == "" {
-			h.name = c.Command[0]
+			h.name = filepath.Base(c.Command[0])
 		}
 		if h.timeout <= 0 {
 			h.timeout = defaultToolHookTimeout
@@ -254,7 +255,7 @@ func toolServerName(tool skills.Tool) string {
 
 // runPreToolUse runs every PreToolUse hook on a call. It returns the
 // arguments to execute with, or denied=true and the reason for the model.
-func (s *Server) runPreToolUse(ctx context.Context, sess *Session, toolUse *llm.ToolUse, tool skills.Tool) (args json.RawMessage, denied bool, reason string) {
+func (s *Server) runPreToolUse(ctx context.Context, sess *Session, toolUse *llm.ToolUse, tool skills.Tool) (args json.RawMessage, denied bool, blockedBy, reason string) {
 	call := ToolCall{
 		SessionID:  sess.id,
 		UserID:     sess.userID,
@@ -266,7 +267,7 @@ func (s *Server) runPreToolUse(ctx context.Context, sess *Session, toolUse *llm.
 
 	if err := s.initToolHooks(); err != nil {
 		logging.Errorf("agentd: pre-tool-use hooks misconfigured, blocking %q: %v", toolUse.Name, err)
-		return nil, true, "A policy check could not run, so this call was blocked."
+		return nil, true, "config", "the hook configuration is invalid, so no tool calls can run"
 	}
 
 	apply := func(name string, d ToolDecision, err error, failOpen bool) (stop bool) {
@@ -276,13 +277,13 @@ func (s *Server) runPreToolUse(ctx context.Context, sess *Session, toolUse *llm.
 				return false
 			}
 			logging.Warnf("agentd: pre-tool-use hook %s failed for %q, blocking: %v", name, call.ToolName, err)
-			denied, reason = true, "A policy check could not run, so this call was blocked."
+			denied, blockedBy, reason = true, name, "the hook failed to run, so the call was blocked"
 			return true
 		}
 		if d.Deny {
-			denied, reason = true, truncateString(strings.TrimSpace(d.Reason), maxToolHookReason)
+			denied, blockedBy, reason = true, name, truncateString(strings.TrimSpace(d.Reason), maxToolHookReason)
 			if reason == "" {
-				reason = "Blocked by policy."
+				reason = "no reason given"
 			}
 			logging.Infof("agentd: pre-tool-use hook %s denied %q in session %s: %s", name, call.ToolName, call.SessionID, reason)
 			return true
@@ -290,7 +291,7 @@ func (s *Server) runPreToolUse(ctx context.Context, sess *Session, toolUse *llm.
 		if d.Arguments != nil {
 			if !isJSONObject(d.Arguments) {
 				logging.Warnf("agentd: pre-tool-use hook %s returned non-object arguments for %q, blocking", name, call.ToolName)
-				denied, reason = true, "A policy check returned invalid arguments, so this call was blocked."
+				denied, blockedBy, reason = true, name, "the hook returned invalid arguments, so the call was blocked"
 				return true
 			}
 			logging.Infof("agentd: pre-tool-use hook %s rewrote arguments for %q in session %s", name, call.ToolName, call.SessionID)
@@ -304,8 +305,8 @@ func (s *Server) runPreToolUse(ctx context.Context, sess *Session, toolUse *llm.
 			continue
 		}
 		d, err := h(ctx, call)
-		if apply(fmt.Sprintf("#%d", i), d, err, false) {
-			return nil, denied, reason
+		if apply(fmt.Sprintf("embedded-%d", i+1), d, err, false) {
+			return nil, denied, blockedBy, reason
 		}
 	}
 	for _, h := range s.cmdToolHooks {
@@ -314,10 +315,20 @@ func (s *Server) runPreToolUse(ctx context.Context, sess *Session, toolUse *llm.
 		}
 		d, err := h.run(ctx, call)
 		if apply(h.name, d, err, h.failOpen) {
-			return nil, denied, reason
+			return nil, denied, blockedBy, reason
 		}
 	}
-	return call.Arguments, false, ""
+	return call.Arguments, false, "", ""
+}
+
+// blockedMessage is what the model sees for a denied call, as an error tool
+// result. Like Claude Code's PreToolUse hooks, it passes the hook's reason
+// through word for word, framed as coming from the harness so the model can
+// tell a policy block from a tool failure and adjust instead of retrying.
+func blockedMessage(hook, reason string) string {
+	return fmt.Sprintf("Tool call blocked by pre-tool-use hook %q: %s\n"+
+		"The tool did not run. Do not retry the same call; change your approach, "+
+		"or tell the user what was blocked and why.", hook, reason)
 }
 
 func isJSONObject(raw json.RawMessage) bool {
@@ -335,14 +346,13 @@ func isJSONObject(raw json.RawMessage) bool {
 // returns ok=false with the text for the model's history and for the UI; the
 // caller records the denial in history the same way as any tool error.
 func gateToolCall(ctx context.Context, s *Server, sess *Session, toolUse *llm.ToolUse, tool skills.Tool) (forModel, forUI string, ok bool) {
-	args, denied, reason := s.runPreToolUse(ctx, sess, toolUse, tool)
+	args, denied, blockedBy, reason := s.runPreToolUse(ctx, sess, toolUse, tool)
 	if !denied {
 		toolUse.Parameters = args
 		return "", "", true
 	}
 	s.metrics.toolCallsTotal.WithLabelValues(toolUse.Name, "blocked").Inc()
-	forModel = fmt.Sprintf("This call did not run: a policy hook blocked it. Reason: %s\n"+
-		"Do not retry the same call. Change your approach, or tell the user what was blocked.", reason)
+	forModel = blockedMessage(blockedBy, reason)
 	return forModel, "BLOCKED: " + reason, false
 }
 

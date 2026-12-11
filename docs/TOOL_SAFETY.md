@@ -48,6 +48,18 @@ error body) is marked too, and so are sub-agent results.
 
 What the UI, the trace and `PostTool` hooks receive is the plain result.
 
+### Compaction
+
+When the history being compacted contains marked blocks, the summarizer's
+system prompt gets an extra note: text from those blocks is never written up as
+something the user asked for, and every fact kept from them goes in one final
+section headed `## From tool output (untrusted)`. That section is then wrapped
+in a fresh block with `tool="compaction_summary"`, and any tag-like text the
+summarizer wrote elsewhere is escaped. If the summarizer leaves the section out,
+the summary starts with a one-line caution instead. A history with no marked
+blocks is summarized exactly as before. The note is added in code, so it also
+applies to a custom `compaction` prompt.
+
 ### Defaults
 
 Marking is on. Every tool is untrusted except stoa's own bookkeeping tools:
@@ -118,10 +130,21 @@ and answers with its exit status and optional JSON on stdout:
 | 2 | anything | deny; stderr is the reason |
 | other, timeout, bad JSON | | error: deny, unless `fail_open` |
 
-The model sees a denial as a tool error that says the call did not run, gives
-the reason and tells it not to retry the same call. The UI gets a tool result
-that starts with `BLOCKED:`. Errors from a hook are logged; the model is only
-told that a policy check could not run.
+The model sees a denial as an error tool result, with the hook's reason word
+for word:
+
+```
+Tool call blocked by pre-tool-use hook "shell-guard": rm is not allowed from the agent; ask the user to delete files
+The tool did not run. Do not retry the same call; change your approach, or tell the user what was blocked and why.
+```
+
+This follows Claude Code's PreToolUse convention: the reason reaches the model
+unchanged, framed as coming from the harness, so the model can tell a policy
+block from a tool failure. Write reasons for the model: say what is not allowed
+and what to do instead. The UI gets a tool result that starts with `BLOCKED:`.
+When a hook itself fails, the details are logged and the model is only told
+that the hook failed to run. A command hook's name defaults to the command's
+file name; programmatic hooks are named `embedded-1`, `embedded-2`, ...
 
 Example: block `rm` in shell calls.
 
@@ -161,6 +184,7 @@ older `PreTool` hook still exists and only observes.
 
 - The `ToolInvoked` event and its `RequiresPermission` flag describe the call
   as the model proposed it, before hooks. The trace logs the same.
-- When compaction summarizes history, the summary is plain text; injected
-  instructions that the summarizer repeats lose their marking.
+- Compaction keeps the marking only as well as the summarizer follows its
+  note. A summarizer that restates an injected instruction in the user's part
+  of the summary is not caught; the caution line covers only a missing section.
 - Standalone TUI mode marks results the same way but has no hooks.

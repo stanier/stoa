@@ -229,7 +229,7 @@ func TestPreToolUse_DenyStopsCallAndTellsModel(t *testing.T) {
 		t.Fatalf("denied tool ran %d time(s)", n)
 	}
 	msg := lastMessage(sess)
-	if !strings.Contains(msg, "did not run") || !strings.Contains(msg, "shell is read-only on Fridays") {
+	if !strings.Contains(msg, `Tool call blocked by pre-tool-use hook "embedded-1": shell is read-only on Fridays`) || !strings.Contains(msg, "did not run") {
 		t.Fatalf("model not told why: %q", msg)
 	}
 	if seen.SessionID != "hooks-1" || seen.UserID != "u1" || seen.ToolUseID != "tu1" || string(seen.Arguments) != `{"cmd":"ls"}` {
@@ -293,7 +293,7 @@ func TestPreToolUse_FailsClosed(t *testing.T) {
 			if !strings.HasPrefix(out, "BLOCKED: ") || len(tool.runs()) != 0 {
 				t.Fatalf("out=%q runs=%d", out, len(tool.runs()))
 			}
-			if strings.Contains(lastMessage(sess), "policy service down") {
+			if strings.Contains(lastMessage(sess), "policy service down") || !strings.Contains(lastMessage(sess), "blocked by pre-tool-use hook") {
 				t.Fatal("internal hook errors should not reach the model")
 			}
 		})
@@ -352,9 +352,9 @@ func TestCommandHook_Answers(t *testing.T) {
 		{name: "exit 2 denies with stderr", script: "cat >/dev/null; echo 'no rm here' >&2; exit 2", wantMsg: "no rm here"},
 		{name: "json deny", script: `cat >/dev/null; echo '{"decision":"deny","reason":"outside workspace"}'`, wantMsg: "outside workspace"},
 		{name: "json rewrite", script: `cat >/dev/null; echo '{"decision":"allow","arguments":{"cmd":"ls -la"}}'`, wantRun: `{"cmd":"ls -la"}`},
-		{name: "crash fails closed", script: "exit 1", wantMsg: "policy check could not run"},
-		{name: "garbage fails closed", script: "cat >/dev/null; echo not-json", wantMsg: "policy check could not run"},
-		{name: "unknown decision fails closed", script: `cat >/dev/null; echo '{"decision":"maybe"}'`, wantMsg: "policy check could not run"},
+		{name: "crash fails closed", script: "exit 1", wantMsg: "hook failed to run"},
+		{name: "garbage fails closed", script: "cat >/dev/null; echo not-json", wantMsg: "hook failed to run"},
+		{name: "unknown decision fails closed", script: `cat >/dev/null; echo '{"decision":"maybe"}'`, wantMsg: "hook failed to run"},
 		{name: "crash with fail_open allows", script: "exit 1", failOpen: true, wantRun: `{"cmd":"ls"}`},
 	}
 	for _, c := range cases {
@@ -427,7 +427,7 @@ func TestCommandHook_ConfigValidation(t *testing.T) {
 		t.Error("bad matcher should be rejected")
 	}
 	hooks, err := newCommandToolHooks([]config.ToolHookConfig{{Command: []string{"/bin/true"}}})
-	if err != nil || hooks[0].timeout != defaultToolHookTimeout || hooks[0].name != "/bin/true" {
+	if err != nil || hooks[0].timeout != defaultToolHookTimeout || hooks[0].name != "true" {
 		t.Errorf("defaults not applied: %+v %v", hooks, err)
 	}
 }

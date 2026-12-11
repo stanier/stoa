@@ -8,6 +8,7 @@ import (
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/llm"
 	"github.com/stanier/stoa/internal/prompts"
+	"github.com/stanier/stoa/internal/tooltrust"
 )
 
 // DefaultSummaryPrompt is the summarizer's system prompt when no prompt
@@ -174,6 +175,12 @@ func (c *DefaultCompactor) summarize(ctx context.Context, messages []chat.Messag
 		systemPrompt = DefaultSummaryPrompt
 	}
 
+	// Keep the untrusted marking through the summary (see tooltrust/summary.go).
+	untrusted := tooltrust.ContainsBlock(sb.String())
+	if untrusted {
+		systemPrompt += "\n\n" + tooltrust.SummarizerNote
+	}
+
 	summaryPrompt := []chat.Message{
 		chat.NewSystemMessage(systemPrompt),
 		chat.NewUserMessage(fmt.Sprintf("Summarize this conversation:\n\n%s", sb.String())),
@@ -183,6 +190,9 @@ func (c *DefaultCompactor) summarize(ctx context.Context, messages []chat.Messag
 	summary, err := c.client.SendMessage(ctx, summaryPrompt, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to generate summary: %w", err)
+	}
+	if untrusted {
+		summary = tooltrust.MarkSummary(summary)
 	}
 
 	return summary, nil
