@@ -201,6 +201,9 @@ prompts:
         - tool_pattern: "mcp_fs_read_file"
           rank: 0
           reason: reads are fine
+        - tool_pattern: "mcp_fs_list_directory"
+          rank: 1
+          reason: listings are shown to the user
 `, bin("mcp-time"), bin("mcp-filesystem"), a.Workspace)
 	}
 	b.WriteString(a.opts.ExtraYAML)
