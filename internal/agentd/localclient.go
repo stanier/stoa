@@ -183,6 +183,7 @@ func (c *LocalClient) ClearSession(ctx context.Context, sessionID string) error 
 	}
 	sess.messages = kept
 	sess.persistedMsgCount = 0
+	resetWork(sess)
 	sess.mu.Unlock()
 	logging.Infof("agentd: local: session %s cleared", sessionID)
 	return nil
@@ -233,11 +234,12 @@ func (c *LocalClient) CompactSession(ctx context.Context, sessionID string) (age
 	if err != nil {
 		return agentproto.CompactResponse{}, fmt.Errorf("compaction failed: %w", err)
 	}
-	newMessages = append(newMessages, chat.NewSummaryMessage("Conversation manually compacted"))
+	newMessages = append(newMessages, chat.NewSummaryMessage(compactedManualMarker))
 	tokensAfter, _ := tokenCounter.CountMessages(newMessages)
 
 	sess.mu.Lock()
 	sess.messages = newMessages
+	markCompacted(sess)
 	sess.mu.Unlock()
 
 	c.srv.persistSession(sess)
@@ -323,6 +325,7 @@ func (c *LocalClient) RestoreMessages(ctx context.Context, sessionID string, mes
 	}
 	sess.messages = append(sys, messages...)
 	sess.persistedMsgCount = 0
+	sess.historyRewritten = true
 	sess.mu.Unlock()
 	c.srv.persistSession(sess)
 	return nil
@@ -511,7 +514,7 @@ func (l *localConn) serve() {
 						fmt.Sprintf("[Agent %s %s]: %s", r.agentID, label, r.content),
 					))
 					l.sess.mu.Unlock()
-					ctx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)
+					ctx, cancel := context.WithTimeout(context.Background(), l.srv.turnTimeout())
 					defer cancel()
 					finalContent, finalThinking, inputTokens, outputTokens, err := runAgenticLoop(ctx, l.srv, l.sess, sendEvent)
 					l.sess.mu.Lock()

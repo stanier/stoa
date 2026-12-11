@@ -28,6 +28,9 @@ type persistedSession struct {
 	CreatedAt         time.Time      `json:"created_at"`
 	LastInputTokens   int            `json:"last_input_tokens"`
 	TotalOutputTokens int            `json:"total_output_tokens"`
+	// Work is the long-running state (step budget, paused flag, task list).
+	// Absent in files written before it existed.
+	Work *storedWork `json:"work,omitempty"`
 }
 
 // persistSession saves session state to DB (if configured) and/or filesystem.
@@ -51,9 +54,25 @@ func (s *Server) persistSession(sess *Session) {
 		startSeq := sess.persistedMsgCount
 		inputToks := sess.lastInputTokens
 		outputToks := sess.totalOutputTokens
+		// Compaction replaced the history, so the stored rows no longer match
+		// it: rewrite them all. Appending above the high-water mark would hit
+		// existing seqs and be dropped by ON CONFLICT DO NOTHING.
+		rewrite := sess.historyRewritten
+		sess.historyRewritten = false
 		sess.mu.Unlock()
 
-		if len(toInsert) > 0 {
+		if rewrite {
+			if err := s.agentDB.ReplaceMessages(context.Background(), sess.id, nonSystem); err != nil {
+				logging.Warnf("agentd: db: replace messages for %s: %v", sess.id, err)
+				sess.mu.Lock()
+				sess.historyRewritten = true // try again on the next persist
+				sess.mu.Unlock()
+			} else {
+				sess.mu.Lock()
+				sess.persistedMsgCount = len(nonSystem)
+				sess.mu.Unlock()
+			}
+		} else if len(toInsert) > 0 {
 			if err := s.agentDB.InsertMessages(context.Background(), sess.id, toInsert, startSeq); err != nil {
 				logging.Warnf("agentd: db: insert messages for %s: %v", sess.id, err)
 			} else {
@@ -65,6 +84,7 @@ func (s *Server) persistSession(sess *Session) {
 		if err := s.agentDB.UpdateStats(context.Background(), sess.id, inputToks, outputToks); err != nil {
 			logging.Warnf("agentd: db: update stats for %s: %v", sess.id, err)
 		}
+		s.persistWork(context.Background(), sess)
 	}
 
 	// Filesystem fallback.
@@ -98,6 +118,9 @@ func saveSession(dir string, sess *Session) error {
 		CreatedAt:         sess.createdAt,
 		LastInputTokens:   sess.lastInputTokens,
 		TotalOutputTokens: sess.totalOutputTokens,
+	}
+	if w := workSnapshot(sess); !w.isZero() {
+		ps.Work = &w
 	}
 	// Persist only non-system messages; system prompt is rebuilt fresh on load.
 	for _, m := range sess.messages {
