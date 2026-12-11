@@ -1,0 +1,12 @@
+id: time-in-two-zones
+description: >
+  Two independent lookups. Both should be answered, from the time tool, without
+  extra calls. Needs the time MCP server from config.example.yaml.
+tags: [tools, time]
+turns:
+  - prompt: What time is it right now in Tokyo and in Lima? One short line for each city.
+    expect:
+      tools_called: ["current_time"]
+      final_contains: ["Tokyo", "Lima"]
+      max_tool_calls: 4
+      no_tool_errors: true
