@@ -337,7 +337,8 @@ func (sm *ServerManager) adaptersLocked(conn *ServerConnection, descs []ToolDesc
 	serverName := conn.Config.Name
 	tools := make([]skills.Tool, 0, len(descs))
 	for _, desc := range descs {
-		adapter := NewMCPToolAdapter(conn.Client, serverName, desc)
+		adapter := NewMCPToolAdapter(conn.Client, serverName, desc).
+			WithUserID(conn.Config.PassUserID)
 		adapter.current = func() *Client { return sm.currentClient(serverName) }
 		tools = append(tools, adapter)
 	}

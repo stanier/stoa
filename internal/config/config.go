@@ -386,6 +386,12 @@ type MCPServerConfig struct {
 	// the model without the untrusted-output wrapper. Leave false for any
 	// server that returns text other people wrote (web, files, tickets, chat).
 	TrustedOutput bool `mapstructure:"trusted_output"`
+
+	// PassUserID sends the ID of the user each tool call acts for in the
+	// call's _meta ("stoa/user_id"), so a server such as mcp-memory can keep
+	// each user's data apart. Off by default: the ID goes only to servers
+	// that are trusted with it.
+	PassUserID bool `mapstructure:"pass_user_id"`
 }
 
 // ToolOutputConfig controls how tool results are presented to the model.

@@ -13,6 +13,7 @@ import (
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/llm"
 	"github.com/stanier/stoa/internal/logging"
+	"github.com/stanier/stoa/internal/mcp"
 	"github.com/stanier/stoa/internal/permissions"
 	"github.com/stanier/stoa/internal/skills"
 )
@@ -144,6 +145,10 @@ func spawnSubAgentInSession(s *Server, sess *Session, persona, task string) stri
 	childCtx, cancel := context.WithTimeout(context.Background(), s.turnTimeout())
 	// Permission prompts from the child go to the parent session's client.
 	childCtx = permissions.WithSessionID(childCtx, sess.id)
+	// The child's MCP calls act for the parent's user.
+	if sess.userID != "" {
+		childCtx = mcp.WithCallerUser(childCtx, sess.userID)
+	}
 
 	inbox := make(chan string, 4)
 	sa := &SubAgent{

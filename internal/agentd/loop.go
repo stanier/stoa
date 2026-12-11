@@ -12,6 +12,7 @@ import (
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/llm"
 	"github.com/stanier/stoa/internal/logging"
+	"github.com/stanier/stoa/internal/mcp"
 	"github.com/stanier/stoa/internal/permissions"
 	"github.com/stanier/stoa/internal/presidio"
 	"github.com/stanier/stoa/internal/skills"
@@ -66,6 +67,11 @@ func runAgenticLoop(
 	// already carries its parent's ID, so its prompts go to the parent's client.
 	if permissions.SessionIDFromContext(ctx) == "" {
 		ctx = permissions.WithSessionID(ctx, sess.id)
+	}
+	// Tell MCP servers that opt in which user the calls are for. A
+	// sub-agent's context already carries its parent's user.
+	if mcp.CallerUser(ctx) == "" && sess.userID != "" {
+		ctx = mcp.WithCallerUser(ctx, sess.userID)
 	}
 	var (
 		finalResponse  string
