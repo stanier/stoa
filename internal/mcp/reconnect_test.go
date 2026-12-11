@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stanier/stoa/internal/config"
+	"github.com/stanier/stoa/internal/skills"
 )
 
 // fakeSSEServer is a minimal MCP server over the HTTP+SSE transport: requests
@@ -26,6 +27,7 @@ type fakeSSEServer struct {
 	streams  atomic.Int32 // GET /sse requests seen
 	hangFrom int32        // from this stream on, initialize gets no answer (0: never)
 	calls    atomic.Int32 // tools/call requests answered
+	down     atomic.Bool  // refuse new streams, as a server that isn't up yet
 }
 
 func newFakeSSEServer(t *testing.T) *fakeSSEServer {
@@ -42,6 +44,10 @@ func newFakeSSEServer(t *testing.T) *fakeSSEServer {
 }
 
 func (f *fakeSSEServer) handleStream(w http.ResponseWriter, r *http.Request) {
+	if f.down.Load() {
+		http.Error(w, "starting", http.StatusServiceUnavailable)
+		return
+	}
 	f.streams.Add(1)
 	out := make(chan []byte, 16)
 	closeCh := make(chan struct{})
@@ -219,5 +225,72 @@ func TestReconnect_HungServerDoesNotBlockManager(t *testing.T) {
 	err := callEcho(t, tool)
 	if err == nil {
 		t.Fatal("tool call succeeded against a server that is reconnecting")
+	}
+}
+
+// A server that is down when agentd starts is retried in the background, and
+// its tools are registered once it comes up.
+func TestStartup_ServerDownAtStartIsRetriedAndRegistered(t *testing.T) {
+	f := newFakeSSEServer(t)
+	f.down.Store(true)
+
+	sm := NewServerManager(config.MCPConfig{Servers: []config.MCPServerConfig{{
+		Name: "fake", Transport: "http", URL: f.URL,
+	}}})
+	t.Cleanup(func() { _ = sm.CloseAll() })
+
+	late := make(chan []skills.Tool, 1)
+	sm.SetLateToolsHandler(func(server string, tools []skills.Tool) {
+		if server != "fake" {
+			t.Errorf("late tools from %q", server)
+		}
+		late <- tools
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := sm.ConnectAll(ctx); err == nil {
+		t.Fatal("connect succeeded while the server was down")
+	}
+	tools, err := sm.DiscoverTools(ctx)
+	cancel()
+	if err != nil || len(tools) != 0 {
+		t.Fatalf("discover while down: %v, %v", tools, err)
+	}
+
+	f.down.Store(false)
+	var got []skills.Tool
+	select {
+	case got = <-late:
+	case <-time.After(10 * time.Second):
+		t.Fatal("tools of the late server were never registered")
+	}
+	if len(got) != 1 || got[0].Name() != "mcp_fake_echo" {
+		t.Fatalf("late tools = %v", got)
+	}
+	if err := callEcho(t, got[0].(*MCPToolAdapter)); err != nil {
+		t.Fatalf("late tool call: %v", err)
+	}
+}
+
+// ConnectAll dials servers in parallel, so a hung server doesn't use up the
+// connect timeout of the others.
+func TestConnectAll_HungServerDoesNotDelayOthers(t *testing.T) {
+	good := newFakeSSEServer(t)
+	hung := newFakeSSEServer(t)
+	hung.hangFrom = 1
+
+	sm := NewServerManager(config.MCPConfig{Servers: []config.MCPServerConfig{
+		{Name: "hung", Transport: "http", URL: hung.URL},
+		{Name: "good", Transport: "http", URL: good.URL},
+	}})
+	t.Cleanup(func() { _ = sm.CloseAll() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = sm.ConnectAll(ctx) // hung fails at the deadline
+
+	tools, err := sm.DiscoverTools(context.Background())
+	if err != nil || len(tools) != 1 || tools[0].(*MCPToolAdapter).ServerName() != "good" {
+		t.Fatalf("discover = %v, %v; want the good server's tool", tools, err)
 	}
 }

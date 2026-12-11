@@ -269,25 +269,32 @@ func NewServer(cfg *config.Config) (*Server, error) {
 
 	// Start async MCP connection / tool discovery.
 	if cfg != nil && cfg.MCP.Enabled && len(cfg.MCP.Servers) > 0 {
+		// Rebuild LLM context for all existing sessions once MCP tools are
+		// registered. New sessions created after this point pick up the
+		// tools automatically via BuildLLMContext.
+		rebuildContexts := func() {
+			s.mu.RLock()
+			sessions := make([]*Session, 0, len(s.sessions))
+			for _, sess := range s.sessions {
+				sessions = append(sessions, sess)
+			}
+			s.mu.RUnlock()
+
+			for _, sess := range sessions {
+				sess.mu.Lock()
+				sess.llmCtx = s.sessionLLMContext(context.Background(), sess.persona, sess.allowedTools)
+				sess.mu.Unlock()
+			}
+		}
 		mcpOpts := app.MCPSetupOptions{
 			ConnectTimeout: mcpConnectTimeout,
 			OnComplete: func(count int) {
 				logging.Infof("agentd: MCP tool discovery complete (%d tools)", count)
-				// Rebuild LLM context for all existing sessions now that MCP tools
-				// are registered. New sessions created after this point will pick
-				// up the tools automatically via BuildLLMContext.
-				s.mu.RLock()
-				sessions := make([]*Session, 0, len(s.sessions))
-				for _, sess := range s.sessions {
-					sessions = append(sessions, sess)
-				}
-				s.mu.RUnlock()
-
-				for _, sess := range sessions {
-					sess.mu.Lock()
-					sess.llmCtx = s.sessionLLMContext(context.Background(), sess.persona, sess.allowedTools)
-					sess.mu.Unlock()
-				}
+				rebuildContexts()
+			},
+			OnLateTools: func(server string, count int) {
+				logging.Infof("agentd: MCP server %q connected late (%d tools)", server, count)
+				rebuildContexts()
 			},
 		}
 		if permsSetup != nil {

@@ -21,6 +21,12 @@ type ServerManager struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	reconnectChans map[string]chan struct{} // per-server signal channel for reconnect loop
+
+	// discovered is set once DiscoverTools has run. After that, a server
+	// whose tools were never listed (it was down at start-up) has them listed
+	// when it first connects, and handed to onLateTools.
+	discovered  bool
+	onLateTools func(server string, tools []skills.Tool)
 }
 
 // ServerConnection represents a connection to an MCP server
@@ -56,20 +62,60 @@ func NewServerManager(mcpCfg config.MCPConfig) *ServerManager {
 	return sm
 }
 
-// ConnectAll connects to all configured servers
-func (sm *ServerManager) ConnectAll(ctx context.Context) error {
+// SetLateToolsHandler sets the function that receives the tools of a server
+// that was down during DiscoverTools and connected later. Call it before
+// ConnectAll. It is called from the server's reconnect goroutine.
+func (sm *ServerManager) SetLateToolsHandler(fn func(server string, tools []skills.Tool)) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	sm.onLateTools = fn
+}
+
+// ConnectAll connects to all configured servers in parallel. A server that
+// fails keeps being retried in the background with backoff.
+func (sm *ServerManager) ConnectAll(ctx context.Context) error {
+	sm.mu.RLock()
+	configs := make(map[string]config.MCPServerConfig, len(sm.servers))
+	for name, conn := range sm.servers {
+		configs[name] = conn.Config
+	}
+	sm.mu.RUnlock()
+
+	type result struct {
+		name   string
+		client *Client
+		err    error
+	}
+	results := make(chan result, len(configs))
+	// Dial without holding sm.mu, so one slow server neither delays the
+	// others nor blocks GetServer and tool calls.
+	for name, cfg := range configs {
+		go func() {
+			client, err := sm.dial(ctx, name, cfg)
+			results <- result{name, client, err}
+		}()
+	}
 
 	var errors []error
-
-	for name, conn := range sm.servers {
-		if err := sm.connectServer(ctx, name, conn); err != nil {
-			logging.Warnf("MCP server %q: connect failed: %v", name, err)
-			errors = append(errors, fmt.Errorf("%s: %w", name, err))
-		} else {
-			logging.Infof("MCP server %q: connected", name)
+	for range configs {
+		r := <-results
+		if r.err != nil {
+			logging.Warnf("MCP server %q: connect failed, retrying in the background: %v", r.name, r.err)
+			errors = append(errors, fmt.Errorf("%s: %w", r.name, r.err))
+			sm.scheduleReconnect(r.name)
+			continue
 		}
+		sm.mu.Lock()
+		conn := sm.servers[r.name]
+		if sm.ctx.Err() != nil || conn.Client != nil {
+			// Closed meanwhile, or the reconnect loop got there first.
+			sm.mu.Unlock()
+			_ = r.client.Close()
+			continue
+		}
+		conn.Client = r.client
+		sm.mu.Unlock()
+		logging.Infof("MCP server %q: connected", r.name)
 	}
 
 	if len(errors) > 0 {
@@ -82,17 +128,6 @@ func (sm *ServerManager) ConnectAll(ctx context.Context) error {
 // reconnectDialTimeout bounds one reconnect attempt, so a server that hangs
 // during start-up or the handshake can't stall the reconnect loop forever.
 const reconnectDialTimeout = 30 * time.Second
-
-// connectServer connects to a single server and stores the client on conn.
-// Callers hold sm.mu.
-func (sm *ServerManager) connectServer(ctx context.Context, name string, conn *ServerConnection) error {
-	client, err := sm.dial(ctx, name, conn.Config)
-	if err != nil {
-		return err
-	}
-	conn.Client = client
-	return nil
-}
 
 // currentClient returns the server's live client, or nil while it is
 // disconnected or reconnecting. Tool adapters call it on every Execute, so a
@@ -248,6 +283,7 @@ func (sm *ServerManager) reconnectLoop(name string, trigger <-chan struct{}) {
 
 			if err == nil {
 				logging.Infof("MCP server %q: reconnected successfully", name)
+				sm.discoverLate(name, conn, client)
 				backoff = time.Second // reset for next failure
 				break
 			}
@@ -261,10 +297,58 @@ func (sm *ServerManager) reconnectLoop(name string, trigger <-chan struct{}) {
 	}
 }
 
+// discoverLate lists the tools of a server that was down when DiscoverTools
+// ran, now that it has connected, and hands them to the late-tools handler.
+// Servers whose tools are already registered need nothing: their adapters
+// pick up the new client by themselves.
+func (sm *ServerManager) discoverLate(name string, conn *ServerConnection, client *Client) {
+	sm.mu.RLock()
+	pending := sm.discovered && conn.Tools == nil && sm.onLateTools != nil
+	handler := sm.onLateTools
+	sm.mu.RUnlock()
+	if !pending {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(sm.ctx, reconnectDialTimeout)
+	descs, err := client.ListTools(ctx)
+	cancel()
+	if err != nil {
+		logging.Warnf("MCP server %q: ListTools after late connect failed: %v", name, err)
+		return
+	}
+
+	sm.mu.Lock()
+	if conn.Tools != nil { // another goroutine registered them meanwhile
+		sm.mu.Unlock()
+		return
+	}
+	conn.Tools = descs
+	tools := sm.adaptersLocked(conn, descs)
+	sm.mu.Unlock()
+
+	logging.Infof("MCP server %q: connected after start-up, registering %d tools", name, len(tools))
+	handler(name, tools)
+}
+
+// adaptersLocked wraps a server's tool descriptions as skills.Tools that
+// always call the server's current client. Caller holds sm.mu.
+func (sm *ServerManager) adaptersLocked(conn *ServerConnection, descs []ToolDescription) []skills.Tool {
+	serverName := conn.Config.Name
+	tools := make([]skills.Tool, 0, len(descs))
+	for _, desc := range descs {
+		adapter := NewMCPToolAdapter(conn.Client, serverName, desc)
+		adapter.current = func() *Client { return sm.currentClient(serverName) }
+		tools = append(tools, adapter)
+	}
+	return tools
+}
+
 // DiscoverTools discovers tools from all connected servers
 func (sm *ServerManager) DiscoverTools(ctx context.Context) ([]skills.Tool, error) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	sm.discovered = true
 
 	var allTools []skills.Tool
 
@@ -288,13 +372,7 @@ func (sm *ServerManager) DiscoverTools(ctx context.Context) ([]skills.Tool, erro
 		logging.Infof("MCP server %q: discovered %d tools", conn.Config.Name, len(tools))
 		conn.Tools = tools
 
-		// Convert MCP tools to skills.Tool adapters
-		for _, toolDesc := range tools {
-			adapter := NewMCPToolAdapter(conn.Client, conn.Config.Name, toolDesc)
-			serverName := conn.Config.Name
-			adapter.current = func() *Client { return sm.currentClient(serverName) }
-			allTools = append(allTools, adapter)
-		}
+		allTools = append(allTools, sm.adaptersLocked(conn, tools)...)
 	}
 
 	return allTools, nil
