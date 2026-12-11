@@ -93,7 +93,7 @@ func runAgenticLoop(
 		sess.mu.Lock()
 		// Safe read-only view: all writes to sess.messages happen after
 		// StreamMessage returns, under sess.mu, so no copy is needed.
-		msgs := s.toolResultsViewLocked(sess, sess.messages)
+		msgs := sess.messages
 		var llmTools []llm.Tool
 		if sess.toolsRevealed {
 			llmTools = sess.llmCtx.Tools

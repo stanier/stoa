@@ -149,21 +149,6 @@ type AgentConfig struct {
 	TLSSkipVerify bool `mapstructure:"tls_skip_verify"`
 }
 
-// ToolResultClearingConfig: once the tool results older than the newest Keep
-// add up to more than ClearAt bytes, agentd replaces their content with a
-// short note in what it sends to the model. Clearing happens in one step, so
-// the request prefix stays the same (and cacheable) between clears.
-type ToolResultClearingConfig struct {
-	// Disabled turns clearing off.
-	Disabled bool `mapstructure:"disabled"`
-	// Keep is how many of the newest tool results are always sent in full
-	// (default 4).
-	Keep int `mapstructure:"keep"`
-	// ClearAt is the size in bytes the older tool results may reach before
-	// they are cleared (default 200000, about 50k tokens).
-	ClearAt int `mapstructure:"clear_at"`
-}
-
 // AgentdConfig holds configuration for the agentd daemon server.
 type AgentdConfig struct {
 	// SessionDir is the directory where session state is persisted across restarts.
@@ -175,10 +160,6 @@ type AgentdConfig struct {
 	// memory. It is loaded again from Postgres on next use. Zero means the
 	// default (1h); a negative value keeps every session in memory.
 	IdleSessionTTL time.Duration `mapstructure:"idle_session_ttl"`
-
-	// ToolResultClearing controls how old tool results are left out of what
-	// the model is sent. The stored history keeps them.
-	ToolResultClearing ToolResultClearingConfig `mapstructure:"tool_result_clearing"`
 
 	// SquidConfPath is the filesystem path where agentd writes the generated squid.conf.
 	// Should match the bind-mount source path in docker-compose.yml.

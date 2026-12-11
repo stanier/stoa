@@ -217,8 +217,6 @@ type Session struct {
 
 Auto-triggered after each turn when estimated token count exceeds `compaction.compact_threshold` (default 80k). The compactor summarises older messages and replaces them with a `SummaryMessage`, then emits `EventTypeCompaction` so the TUI can show a notice. Manual trigger via `POST /sessions/{id}/compact`.
 
-Before compaction is needed, old tool results are cleared from what the model is sent (`internal/agentd/toolclear.go`): once the results older than the newest four add up to more than 200 KB, their content becomes a one-line note. The stored history keeps them. Clearing happens in one step and then holds, so the request start stays the same between clears and prompt caches keep hitting. Settings: `agentd.tool_result_clearing` (`keep`, `clear_at`, `disabled`).
-
 ### Persistence
 
 | Mode | Mechanism |
