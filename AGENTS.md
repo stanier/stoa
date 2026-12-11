@@ -35,6 +35,7 @@ See `CONTRIBUTING.md` for the full developer guide: build commands, provider con
   - Client sends: `{ "type": "send_message", "send_message": { "content": "..." } }`
   - Client sends: `{ "type": "perm_response", "perm_response": { "request_id": "...", "approved": true } }`
   - Client sends: `{ "type": "continue" }` — resumes a turn that stopped at its step budget, with a fresh budget (error if the last message isn't the user's or a tool result)
+  - Client sends: `{ "type": "cancel" }` — stops the running turn; it ends with an error event starting `turn cancelled`, then `done`, and `continue` resumes it
   - webd sends the user's LLM key in the `X-Stoa-LLM-Key` header on connect. agentd never stores the key, so this is how a session gets it back after a restart; it is only accepted from the session's owner.
 
 **agentproto `SessionConfig.MaxSteps`**: Optional per-session step budget (LLM calls per turn). Precedence: session > persona `max_steps` > `agentd.max_steps` > 10, capped by `agentd.max_steps_limit` (default 200). `POST /sessions` returns 400 when it is negative or above the cap, and the embedded `LocalClient.CreateSession` returns an error.

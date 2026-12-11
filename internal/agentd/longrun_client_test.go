@@ -41,7 +41,7 @@ func turnEvents(t *testing.T, conn agentproto.ClientConn) []agentproto.Event {
 				return got
 			}
 		case <-timeout:
-			t.Fatalf("no done event; got %d events", len(got))
+			t.Fatalf("no done event; got %d events: %+v", len(got), got)
 		}
 	}
 }

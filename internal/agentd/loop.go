@@ -63,6 +63,9 @@ func runAgenticLoop(
 	if permissions.SessionIDFromContext(ctx) == "" {
 		ctx = permissions.WithSessionID(ctx, sess.id)
 	}
+	// A client's "cancel" stops this loop (see cancel.go).
+	ctx, finishTurn := trackTurn(ctx, sess)
+	defer finishTurn()
 	var (
 		finalResponse  string
 		finalThinkingB strings.Builder

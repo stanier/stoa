@@ -186,7 +186,9 @@ func (m *Model) renderSingleMessage(idx int) string {
 func (m Model) renderStatusLine() string {
 	var status string
 
-	if m.ctrlCPending {
+	if m.ctrlCPending && m.isStreaming && m.conn != nil {
+		status = errorStyle.Render("Stopping the turn (/continue resumes it). Press Ctrl+C again to quit")
+	} else if m.ctrlCPending {
 		status = errorStyle.Render("Press Ctrl+C again to quit")
 	} else if m.err != nil {
 		status = errorStyle.Render(fmt.Sprintf("Error: %v", m.err))
@@ -421,6 +423,7 @@ Stoa - Help
 
 Keyboard Shortcuts:
   Enter       Send message
+  Ctrl+C      Stop the running turn (press twice to quit)
   Ctrl+Q      Quit application
   Ctrl+V      Paste from clipboard
   Ctrl+H      Toggle this help screen
