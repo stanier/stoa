@@ -7,6 +7,10 @@ const (
 	MessageTypeSendMessage  MessageType = "send_message"
 	MessageTypePermResponse MessageType = "perm_response"
 	MessageTypeCancel       MessageType = "cancel"
+	// MessageTypeContinue resumes a turn that stopped at its step budget
+	// (after a step_budget event). It carries no payload and adds nothing to
+	// the history; the model picks up from the last tool result.
+	MessageTypeContinue MessageType = "continue"
 )
 
 // ClientMessage is the client→server message over the WebSocket connection.

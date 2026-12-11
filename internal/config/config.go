@@ -168,6 +168,24 @@ type AgentdConfig struct {
 	// Example: "http://apikeyd:8889"
 	// When empty, apikeyd-based key validation is disabled.
 	APIKeydURL string `mapstructure:"apikeyd_url"`
+
+	// MaxSteps is how many LLM calls (each usually followed by one tool call)
+	// one turn may make before agentd pauses it and asks the client to
+	// continue. 0 means DefaultAgentdMaxSteps. A persona's max_steps or a
+	// session's own max_steps take precedence.
+	MaxSteps int `mapstructure:"max_steps"`
+
+	// MaxStepsLimit caps any step budget, including one a client asks for when
+	// it creates a session. 0 means DefaultAgentdMaxStepsLimit.
+	MaxStepsLimit int `mapstructure:"max_steps_limit"`
+
+	// TurnTimeout bounds one turn (one user message or one continue) in wall
+	// time. 0 means DefaultAgentdTurnTimeout.
+	TurnTimeout time.Duration `mapstructure:"turn_timeout"`
+
+	// DisableTaskList turns off the built-in task_list tool and the task list
+	// reminder that agentd shows the model on every call.
+	DisableTaskList bool `mapstructure:"disable_task_list"`
 }
 
 // TitlingConfig controls automatic conversation title generation.
@@ -507,6 +525,8 @@ type PersonaConfig struct {
 	MaxConcurrentTasks      int      `mapstructure:"max_concurrent_tasks"`
 	ThinkingStyle           string   `mapstructure:"thinking_style"`           // fast, deep, creative, precise
 	CommunicationPreference string   `mapstructure:"communication_preference"` // verbose, terse, silent
+	// MaxSteps overrides agentd.max_steps for sessions using this persona.
+	MaxSteps int `mapstructure:"max_steps"`
 }
 
 // Default values
@@ -526,6 +546,11 @@ const (
 	DefaultCompactionThreshold  = 80000
 	DefaultCompactionStrategy   = "sliding_window"
 	DefaultCompactionKeepRecent = 10
+
+	// agentd long-running turn defaults
+	DefaultAgentdMaxSteps      = 10
+	DefaultAgentdMaxStepsLimit = 200
+	DefaultAgentdTurnTimeout   = 5 * time.Minute
 )
 
 // Load loads configuration from file and environment variables

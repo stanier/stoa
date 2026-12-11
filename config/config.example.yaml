@@ -75,6 +75,15 @@ llm:
 #   disable_thinking: true  # suppress extended thinking for the titling call (default true)
 #                           # set false to let the selected provider's enable_thinking apply
 
+# Long-running agentd sessions (see docs/LONG_RUNNING_SESSIONS.md). All optional.
+# agentd:
+#   max_steps: 10           # LLM calls per turn before agentd pauses and sends a
+#                           # step_budget event; the client sends "continue" to resume.
+#                           # A persona's max_steps or a session's own max_steps win.
+#   max_steps_limit: 200    # cap on any step budget, including one a client asks for
+#   turn_timeout: 5m        # wall-time limit for one turn (one message or one continue)
+#   disable_task_list: false  # true turns off the task_list tool and its reminder
+
 ui:
   theme: dark
   show_timestamps: true

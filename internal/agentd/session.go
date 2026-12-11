@@ -120,6 +120,22 @@ type Session struct {
 
 	createdAt time.Time
 
+	// Long-running work state (see longrun.go and tasklist.go).
+	//
+	// tasks is the model's task list and progress log, kept by the task_list
+	// tool. maxSteps is this session's own step budget (0 = persona or config
+	// default). pausedAfterSteps is non-zero when the last turn stopped at its
+	// step budget, so the next call can say so. workDirty marks any of these
+	// three as changed since they were last written to Postgres.
+	tasks            taskState
+	maxSteps         int
+	pausedAfterSteps int
+	workDirty        bool
+
+	// compactedSinceCall is set when compaction replaced the history, so the
+	// next LLM call carries a hand-off note.
+	compactedSinceCall bool
+
 	mu sync.Mutex
 }
 
