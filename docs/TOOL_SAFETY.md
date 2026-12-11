@@ -118,10 +118,21 @@ and answers with its exit status and optional JSON on stdout:
 | 2 | anything | deny; stderr is the reason |
 | other, timeout, bad JSON | | error: deny, unless `fail_open` |
 
-The model sees a denial as a tool error that says the call did not run, gives
-the reason and tells it not to retry the same call. The UI gets a tool result
-that starts with `BLOCKED:`. Errors from a hook are logged; the model is only
-told that a policy check could not run.
+The model sees a denial as an error tool result, with the hook's reason word
+for word:
+
+```
+Tool call blocked by pre-tool-use hook "shell-guard": rm is not allowed from the agent; ask the user to delete files
+The tool did not run. Do not retry the same call; change your approach, or tell the user what was blocked and why.
+```
+
+This follows Claude Code's PreToolUse convention: the reason reaches the model
+unchanged, framed as coming from the harness, so the model can tell a policy
+block from a tool failure. Write reasons for the model: say what is not allowed
+and what to do instead. The UI gets a tool result that starts with `BLOCKED:`.
+When a hook itself fails, the details are logged and the model is only told
+that the hook failed to run. A command hook's name defaults to the command's
+file name; programmatic hooks are named `embedded-1`, `embedded-2`, ...
 
 Example: block `rm` in shell calls.
 
