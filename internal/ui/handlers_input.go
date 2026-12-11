@@ -91,6 +91,18 @@ func handleKeyEnter(m Model) (Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// /continue resumes a turn that agentd paused at its step budget. It is
+	// part of the agentd protocol, not a registered command, so it is handled
+	// here; in standalone mode it falls through to the command registry.
+	if value == "/continue" && m.conn != nil && m.viewingAgentID == "" {
+		if m.isStreaming {
+			return m, nil
+		}
+		m.textarea.Reset()
+		m.clearTextareaBuffer("")
+		return m.continueAgentD()
+	}
+
 	if strings.HasPrefix(value, "/") {
 		m.textarea.Reset()
 		m.clearTextareaBuffer(m.currentContext)

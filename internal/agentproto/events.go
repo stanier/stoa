@@ -24,6 +24,10 @@ const (
 	EventTypeAgentCompleted     EventType = "agent_completed"
 	EventTypeTitle              EventType = "title"
 	EventTypeAnonymization      EventType = "anonymization"
+	// EventTypeStepBudget: the turn used its whole step budget while the model
+	// still wanted to call tools. It comes just before the turn's done event.
+	// The client can send a "continue" message to give the turn another budget.
+	EventTypeStepBudget EventType = "step_budget"
 )
 
 // Event is the server→client message. Exactly one of the payload fields is non-nil.
@@ -42,6 +46,16 @@ type Event struct {
 	AgentCompleted  *AgentCompletedEvent  `json:"agent_completed,omitempty"`
 	Title           *TitleEvent           `json:"title,omitempty"`
 	Anonymization   *AnonymizationEvent   `json:"anonymization,omitempty"`
+	StepBudget      *StepBudgetEvent      `json:"step_budget,omitempty"`
+}
+
+// StepBudgetEvent reports that a turn stopped at its step budget. StepsUsed
+// equals MaxSteps. OpenTasks counts the task list items the model has not
+// marked done or dropped, so a client can tell whether continuing is useful.
+type StepBudgetEvent struct {
+	StepsUsed int `json:"steps_used"`
+	MaxSteps  int `json:"max_steps"`
+	OpenTasks int `json:"open_tasks"`
 }
 
 // ChunkEvent carries an incremental piece of the assistant's response during streaming.

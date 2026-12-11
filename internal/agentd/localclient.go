@@ -34,8 +34,13 @@ func (c *LocalClient) CreateSession(ctx context.Context, cfg agentproto.SessionC
 		cfg.Source = "tui"
 	}
 
+	if cfg.MaxSteps < 0 || cfg.MaxSteps > c.srv.maxStepsLimit() {
+		return "", fmt.Errorf("max_steps must be between 0 and %d", c.srv.maxStepsLimit())
+	}
+
 	sessionID := uuid.New().String()
 	sess := newSession(sessionID, cfg.Persona, cfg.Source, cfg.UserID, cfg.LLMKey, cfg.AllowedTools)
+	sess.maxSteps = cfg.MaxSteps
 	sess.tracer = app.SetupTracer(c.srv.cfg, sessionID)
 	sess.llmCtx = app.BuildLLMContext(
 		c.srv.cfg,
@@ -182,6 +187,7 @@ func (c *LocalClient) ClearSession(ctx context.Context, sessionID string) error 
 		}
 	}
 	sess.replaceHistoryLocked(kept)
+	resetWork(sess)
 	sess.mu.Unlock()
 	c.srv.persistSession(sess)
 	logging.Infof("agentd: local: session %s cleared", sessionID)
@@ -233,11 +239,12 @@ func (c *LocalClient) CompactSession(ctx context.Context, sessionID string) (age
 	if err != nil {
 		return agentproto.CompactResponse{}, fmt.Errorf("compaction failed: %w", err)
 	}
-	newMessages = append(newMessages, chat.NewSummaryMessage("Conversation manually compacted"))
+	newMessages = append(newMessages, chat.NewSummaryMessage(compactedManualMarker))
 	tokensAfter, _ := tokenCounter.CountMessages(newMessages)
 
 	sess.mu.Lock()
 	sess.replaceHistoryLocked(newMessages)
+	markCompacted(sess)
 	sess.mu.Unlock()
 
 	c.srv.persistSession(sess)
@@ -514,7 +521,7 @@ func (l *localConn) serve() {
 						fmt.Sprintf("[Agent %s %s]: %s", r.agentID, label, r.content),
 					))
 					l.sess.mu.Unlock()
-					ctx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)
+					ctx, cancel := context.WithTimeout(context.Background(), l.srv.turnTimeout())
 					defer cancel()
 					finalContent, finalThinking, inputTokens, outputTokens, err := runAgenticLoop(ctx, l.srv, l.sess, sendEvent)
 					l.sess.mu.Lock()
@@ -629,6 +636,57 @@ func (l *localConn) serve() {
 		}
 	}()
 
+	// runTurn runs one turn in the background, one at a time per session, and
+	// always ends it with a done event.
+	runTurn := func(turn func() (string, string, int, int, error)) {
+		select {
+		case agentSem <- struct{}{}:
+		default:
+			sendEvent(agentproto.Event{
+				Type:  agentproto.EventTypeError,
+				Error: &agentproto.ErrorEvent{Message: "a message is already being processed; please wait"},
+			})
+			return
+		}
+
+		go func() {
+			defer func() { <-agentSem }()
+			defer func() {
+				if r := recover(); r != nil {
+					logging.Errorf("agentd: local: panic in message handler: %v", r)
+					sendEvent(agentproto.Event{
+						Type:  agentproto.EventTypeError,
+						Error: &agentproto.ErrorEvent{Message: fmt.Sprintf("internal error: %v", r)},
+					})
+					sendEvent(agentproto.Event{
+						Type: agentproto.EventTypeDone,
+						Done: &agentproto.DoneEvent{},
+					})
+				}
+			}()
+			finalContent, finalThinking, inputTokens, outputTokens, err := turn()
+			l.sess.mu.Lock()
+			l.sess.totalOutputTokens += outputTokens
+			l.sess.mu.Unlock()
+			if err != nil {
+				logging.Errorf("agentd: local: turn error (session %s): %v", l.sess.id, err)
+				sendEvent(agentproto.Event{
+					Type:  agentproto.EventTypeError,
+					Error: &agentproto.ErrorEvent{Message: err.Error()},
+				})
+			}
+			sendEvent(agentproto.Event{
+				Type: agentproto.EventTypeDone,
+				Done: &agentproto.DoneEvent{
+					FullContent:  finalContent,
+					FullThinking: finalThinking,
+					InputTokens:  inputTokens,
+					OutputTokens: outputTokens,
+				},
+			})
+		}()
+	}
+
 	// Message read loop: process ClientMessages from the TUI.
 	for {
 		select {
@@ -649,53 +707,17 @@ func (l *localConn) serve() {
 					imageParts[i] = chat.ImagePart{URL: ip.URL, Detail: ip.Detail}
 				}
 
-				select {
-				case agentSem <- struct{}{}:
-				default:
-					sendEvent(agentproto.Event{
-						Type:  agentproto.EventTypeError,
-						Error: &agentproto.ErrorEvent{Message: "a message is already being processed; please wait"},
-					})
-					continue
-				}
-
-				go func() {
-					defer func() { <-agentSem }()
-					defer func() {
-						if r := recover(); r != nil {
-							logging.Errorf("agentd: local: panic in message handler: %v", r)
-							sendEvent(agentproto.Event{
-								Type:  agentproto.EventTypeError,
-								Error: &agentproto.ErrorEvent{Message: fmt.Sprintf("internal error: %v", r)},
-							})
-							sendEvent(agentproto.Event{
-								Type: agentproto.EventTypeDone,
-								Done: &agentproto.DoneEvent{},
-							})
-						}
-					}()
+				runTurn(func() (string, string, int, int, error) {
 					logging.Infof("agentd: local: handling message (session %s)", l.sess.id)
-					finalContent, finalThinking, inputTokens, outputTokens, err := handleMessage(l.srv, l.sess, content, imageParts, sendEvent)
-					l.sess.mu.Lock()
-					l.sess.totalOutputTokens += outputTokens
-					l.sess.mu.Unlock()
-					if err != nil {
-						logging.Errorf("agentd: local: message error (session %s): %v", l.sess.id, err)
-						sendEvent(agentproto.Event{
-							Type:  agentproto.EventTypeError,
-							Error: &agentproto.ErrorEvent{Message: err.Error()},
-						})
-					}
-					sendEvent(agentproto.Event{
-						Type: agentproto.EventTypeDone,
-						Done: &agentproto.DoneEvent{
-							FullContent:  finalContent,
-							FullThinking: finalThinking,
-							InputTokens:  inputTokens,
-							OutputTokens: outputTokens,
-						},
-					})
-				}()
+					return handleMessage(l.srv, l.sess, content, imageParts, sendEvent)
+				})
+
+			case agentproto.MessageTypeContinue:
+				// Resume a turn that stopped at its step budget.
+				runTurn(func() (string, string, int, int, error) {
+					logging.Infof("agentd: local: continuing turn (session %s)", l.sess.id)
+					return continueTurn(l.srv, l.sess, sendEvent)
+				})
 
 			case agentproto.MessageTypePermResponse:
 				if msg.PermResponse == nil {

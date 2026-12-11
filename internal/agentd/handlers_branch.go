@@ -42,6 +42,7 @@ func (s *Server) handleBranchSession(w http.ResponseWriter, r *http.Request, par
 	parentLocked := parent.toolsLocked
 	parentLLMKey := parent.llmKey
 	totalNonSys := nonSystemCount(parent.messages)
+	parentWork := workSnapshot(parent)
 	parent.mu.Unlock()
 
 	branchPoint := totalNonSys
@@ -75,6 +76,15 @@ func (s *Server) handleBranchSession(w http.ResponseWriter, r *http.Request, par
 	newSess.tracer = app.SetupTracer(s.cfg, newID)
 	newSess.llmCtx = s.sessionLLMContext(r.Context(), persona, parentAllowed)
 	newSess.perSessionTools["list_tools"] = newListToolsTool(&newSess.mu, &newSess.llmCtx)
+
+	// The branch keeps the parent's step budget. The task list describes the
+	// parent's latest state, so it only carries over to a branch taken at
+	// the end of the history.
+	newSess.maxSteps = parentWork.MaxSteps
+	if branchPoint == totalNonSys {
+		newSess.tasks = parentWork.Tasks
+	}
+	newSess.workDirty = !(&storedWork{MaxSteps: newSess.maxSteps, Tasks: newSess.tasks}).isZero()
 
 	// New system prompt first, then replay non-system messages from parent.
 	if newSess.llmCtx.SystemPrompt != "" {

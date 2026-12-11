@@ -28,6 +28,9 @@ type persistedSession struct {
 	CreatedAt         time.Time      `json:"created_at"`
 	LastInputTokens   int            `json:"last_input_tokens"`
 	TotalOutputTokens int            `json:"total_output_tokens"`
+	// Work is the long-running state (step budget, paused flag, task list).
+	// Absent in files written before it existed.
+	Work *storedWork `json:"work,omitempty"`
 }
 
 // persistSession saves session state to DB (if configured) and/or filesystem.
@@ -77,6 +80,7 @@ func (s *Server) persistSession(sess *Session) {
 		if err := s.agentDB.UpdateStats(ctx, sess.id, inputToks, outputToks); err != nil {
 			logging.Warnf("agentd: db: update stats for %s: %v", sess.id, err)
 		}
+		s.persistWork(ctx, sess)
 	}
 
 	// Filesystem fallback.
@@ -110,6 +114,9 @@ func saveSession(dir string, sess *Session) error {
 		CreatedAt:         sess.createdAt,
 		LastInputTokens:   sess.lastInputTokens,
 		TotalOutputTokens: sess.totalOutputTokens,
+	}
+	if w := workSnapshot(sess); !w.isZero() {
+		ps.Work = &w
 	}
 	// Persist only non-system messages; system prompt is rebuilt fresh on load.
 	for _, m := range sess.messages {
