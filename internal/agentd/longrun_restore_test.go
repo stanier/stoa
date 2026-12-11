@@ -3,12 +3,15 @@ package agentd
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/stanier/stoa/internal/agentproto"
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/llm"
 )
@@ -139,5 +142,49 @@ func TestRestoreFromDB_KeepsWork(t *testing.T) {
 	cleared, _ := s4.loadSessionFromDB(context.Background(), orig.id)
 	if cleared == nil || !cleared.tasks.empty() || cleared.maxSteps != 25 || cleared.pausedAfterSteps != 0 {
 		t.Fatalf("after clear: %+v", workSnapshot(cleared))
+	}
+}
+
+// The session is saved after every step, so a restart in the middle of a
+// long turn keeps the steps taken so far, and the turn can be continued.
+func TestPersist_BetweenSteps(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestServer(t)
+	s.cfg.Agentd.SessionDir = dir
+	var savedAtSecondCall string
+	llmc := &longRunLLM{reply: func(n int) llm.StreamChunk {
+		if n == 1 {
+			b, _ := os.ReadFile(sessionPath(dir, "midsave"))
+			savedAtSecondCall = string(b)
+		}
+		if n < 2 {
+			return toolCall(n, fmt.Sprintf(`{"action":"log","text":"step %d saved"}`, n))
+		}
+		return llm.StreamChunk{Content: "finished"}
+	}}
+	s.llmClient = llmc
+	sess := seedSession(s, "midsave")
+	if _, _, _, _, err := handleMessage(s, sess, userTurn{Content: "go"}, func(agentproto.Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(savedAtSecondCall, "step 0 saved") {
+		t.Fatalf("first step not saved before the second call:\n%s", savedAtSecondCall)
+	}
+
+	// A session restored from that file ends on the tool result and can be
+	// continued.
+	if err := os.WriteFile(sessionPath(dir, "midsave"), []byte(savedAtSecondCall), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s2 := newTestServer(t)
+	s2.cfg.Agentd.SessionDir = dir
+	s2.loadPersistedSessions()
+	restored := s2.sessions["midsave"]
+	if restored == nil {
+		t.Fatal("session not restored")
+	}
+	s2.llmClient = &longRunLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "picked up"} }}
+	if _, _, _, _, err := continueTurn(s2, restored, func(agentproto.Event) {}); err != nil {
+		t.Fatalf("restored mid-turn session can't be continued: %v", err)
 	}
 }

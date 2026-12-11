@@ -13,7 +13,7 @@ A turn may make `max_steps` LLM calls (each usually followed by one tool call).
 The budget comes from, in order: the session's `SessionConfig.max_steps`, the
 persona's `max_steps`, `agentd.max_steps`, then 10. Every budget is capped by
 `agentd.max_steps_limit` (default 200). A whole turn is also bounded by
-`agentd.turn_timeout` (default 5m).
+`agentd.turn_timeout` (default 5m), and so is each sub-agent's run.
 
 When a turn uses its whole budget while the model still wants tools, agentd
 does not end silently any more. It sends a `step_budget` event
@@ -73,9 +73,13 @@ is authoritative over the summary.
 Auto-compaction also runs between the steps of a turn, not only when the turn
 ends, so a turn with a large step budget doesn't outgrow the context window
 before it finishes. After each tool result agentd adds the last call's input
-and output tokens and the result's size; past `compaction.compact_threshold`
+and output tokens and the new tool results; past `compaction.compact_threshold`
 it compacts before the next call (estimating from the history when the
 provider reports no token counts).
+
+The session is also saved after every step rather than only when the turn
+ends, so a restart in the middle of a long turn keeps the steps taken so far.
+The restored session ends on a tool result, and `continue` picks the turn up.
 
 The summarizer's prompt (`internal/prompts/defaults/compaction.txt`, and
 `compaction.DefaultSummaryPrompt` where no prompt registry is set up, as in

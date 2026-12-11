@@ -113,7 +113,7 @@ func runAgenticLoop(
 		llmKey := sess.llmKey // set again on reconnect; read under the lock
 		sess.mu.Unlock()
 		// Summaries become visible to the model and the session-state note
-		// (task list, steps left, hand-offs) rides on the last user message.
+		// (task list, steps left, hand-offs) is added as a final message.
 		msgs = s.callMessages(sess, msgs, budget-iteration, budget, iteration == 0)
 
 		// Debug: dump message history shape so conversation confusion is diagnosable.
@@ -258,7 +258,6 @@ func runAgenticLoop(
 			}
 			sess.mu.Lock()
 			sess.messages = append(sess.messages, chat.NewAssistantToolCallMessage(iterContent.String(), calls))
-			resultsFrom := len(sess.messages)
 			sess.mu.Unlock()
 
 			// Run the calls in the order the model gave them.
@@ -273,9 +272,8 @@ func runAgenticLoop(
 					return finalResponse, finalThinkingB.String(), lastInputTokens, totalOutputTokens, fatalErr
 				}
 			}
-			// Compact between steps if the results pushed the history past
-			// the threshold, sizing the step by every result it added.
-			s.compactBetweenSteps(ctx, sess, lastInputTokens, iterOutputTokens, stepResults(sess, resultsFrom), sendEvent)
+			// Compact if needed and save the session before the next call.
+			s.betweenSteps(ctx, sess, lastInputTokens, iterOutputTokens, sendEvent)
 			continue
 		}
 
@@ -430,21 +428,6 @@ func runToolUse(
 		},
 	})
 	return nil
-}
-
-// stepResults joins the content of the messages appended to the history from
-// index from on: the tool results of one step.
-func stepResults(sess *Session, from int) string {
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	if from > len(sess.messages) {
-		return ""
-	}
-	var b strings.Builder
-	for _, m := range sess.messages[from:] {
-		b.WriteString(m.Content)
-	}
-	return b.String()
 }
 
 // appendToolResult appends the result of one tool call to the history.

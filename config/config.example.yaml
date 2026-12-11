@@ -82,7 +82,7 @@ llm:
 #                           # step_budget event; the client sends "continue" to resume.
 #                           # A persona's max_steps or a session's own max_steps win.
 #   max_steps_limit: 200    # cap on any step budget, including one a client asks for
-#   turn_timeout: 5m        # wall-time limit for one turn (one message or one continue)
+#   turn_timeout: 5m        # wall-time limit for one turn (one message or one continue) and for a sub-agent's run
 #   disable_task_list: false  # true turns off the task_list tool and its reminder
 #   clear_tool_results:     # hide old tool results from the model in long sessions
 #     trigger_tokens: 60000 # estimated history size that starts clearing; 0 = off (default)

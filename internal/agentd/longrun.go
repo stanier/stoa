@@ -327,19 +327,50 @@ func workFromDB(id string, row *agentdb.SessionWork) *storedWork {
 	return w
 }
 
-// compactBetweenSteps runs auto-compaction between two LLM calls of one turn.
-// Compaction otherwise only runs when a turn ends, so a turn with a large
-// step budget could outgrow the context window before it got there. The size
-// of the next call is the last call's input and output plus the new tool
-// result. With no token count from the provider, maybeAutoCompact estimates
-// from the history instead.
-func (s *Server) compactBetweenSteps(ctx context.Context, sess *Session, lastInput, lastOutput int, toolResult string, sendEvent func(agentproto.Event)) {
-	if !s.cfg.Compaction.Enabled {
-		return
+// betweenSteps runs after a step's tool results are in the history and
+// before the next LLM call of the same turn. Both of its jobs otherwise wait
+// for the turn to end, which a turn with a large step budget may take a long
+// time to reach, or never reach.
+//
+//   - Auto-compaction, so the turn doesn't outgrow the context window. The
+//     size of the next call is the last call's input and output plus the tool
+//     results added since. With no token count from the provider,
+//     maybeAutoCompact estimates from the history instead.
+//   - Saving the session, so a restart mid-turn loses at most one step; the
+//     restored session ends on a tool result and can be continued.
+func (s *Server) betweenSteps(ctx context.Context, sess *Session, lastInput, lastOutput int, sendEvent func(agentproto.Event)) {
+	if s.cfg.Compaction.Enabled {
+		tokens := 0
+		if lastInput > 0 {
+			sess.mu.Lock()
+			tokens = lastInput + lastOutput + trailingToolResultTokens(sess.messages)
+			sess.mu.Unlock()
+		}
+		s.maybeAutoCompact(ctx, sess, tokens, sendEvent)
 	}
-	tokens := 0
-	if lastInput > 0 {
-		tokens = lastInput + lastOutput + len(toolResult)/4
+	s.persistSession(sess)
+}
+
+// trailingToolResultTokens estimates the tool results added to the history
+// since the last LLM call. A result stored as a user message
+// ("[Tool result for X]: ...") follows its call's result with no assistant
+// message in between, so only the last one is new. Tool messages (native
+// tool-call history) follow the assistant message that made the calls, so
+// every one after it is new.
+func trailingToolResultTokens(msgs []chat.Message) int {
+	if len(msgs) == 0 {
+		return 0
 	}
-	s.maybeAutoCompact(ctx, sess, tokens, sendEvent)
+	last := msgs[len(msgs)-1]
+	if last.Role == chat.RoleUser {
+		if strings.HasPrefix(last.Content, "[Tool result for ") || strings.HasPrefix(last.Content, "[Tool error for ") {
+			return len(last.Content)/4 + 1
+		}
+		return 0
+	}
+	n := 0
+	for i := len(msgs) - 1; i >= 0 && msgs[i].Role == chat.RoleTool; i-- {
+		n += len(msgs[i].Content)/4 + 1
+	}
+	return n
 }
