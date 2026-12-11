@@ -21,7 +21,9 @@ does not end silently any more. It sends a `step_budget` event
 remembers that the turn was paused. The client can then send
 `{"type": "continue"}`, which runs another turn with a fresh budget and no new
 user message. The model is told that its previous turn stopped at the budget.
-The web UI shows a "Paused after N steps" notice with a Continue button.
+The web UI shows a "Paused after N steps" notice with a Continue button, and
+the TUI shows a notice and sends `continue` when you type `/continue` (over
+the WebSocket and with the embedded server alike).
 
 `continue` is refused when the last message in the history is the assistant's
 (there is nothing to continue), or while another turn is running.

@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/bubbles/textarea"
+
+	"github.com/stanier/stoa/internal/agentproto"
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/llm"
 )
@@ -56,5 +59,45 @@ func TestStreamFromLLM_SendsCompactionSummary(t *testing.T) {
 	}
 	if summaries != 1 || notices != 0 {
 		t.Fatalf("got %d summaries and %d notices in %d messages", summaries, notices, len(client.got))
+	}
+}
+
+// fakeConn records what the TUI sends to agentd.
+type fakeConn struct {
+	sent   []agentproto.ClientMessage
+	events chan agentproto.Event
+}
+
+func (c *fakeConn) Send(msg agentproto.ClientMessage) error {
+	c.sent = append(c.sent, msg)
+	return nil
+}
+func (c *fakeConn) Events() <-chan agentproto.Event { return c.events }
+func (c *fakeConn) Close() error                    { return nil }
+
+// A step_budget event tells the person how to go on, and /continue sends
+// agentd a continue message.
+func TestStepBudget_NoticeAndContinue(t *testing.T) {
+	conn := &fakeConn{events: make(chan agentproto.Event, 1)}
+	m := Model{conn: conn, textarea: textarea.New()}
+
+	m, _ = m.handleAgentEvent(agentproto.Event{
+		Type:       agentproto.EventTypeStepBudget,
+		StepBudget: &agentproto.StepBudgetEvent{StepsUsed: 10, MaxSteps: 10, OpenTasks: 2},
+	})
+	last := m.messages[len(m.messages)-1]
+	if !strings.Contains(last.Content, "Paused after 10 steps with 2 open tasks") || !strings.Contains(last.Content, "/continue") {
+		t.Fatalf("notice = %q", last.Content)
+	}
+
+	m.textarea.SetValue("/continue")
+	m, cmd := handleKeyEnter(m)
+	if !m.isStreaming || cmd == nil {
+		t.Fatalf("/continue did not start a turn (streaming=%v)", m.isStreaming)
+	}
+	conn.events <- agentproto.Event{Type: agentproto.EventTypeDone}
+	cmd()
+	if len(conn.sent) != 1 || conn.sent[0].Type != agentproto.MessageTypeContinue {
+		t.Fatalf("sent %+v, want one continue", conn.sent)
 	}
 }
