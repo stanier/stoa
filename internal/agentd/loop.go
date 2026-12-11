@@ -44,7 +44,16 @@ func handleMessage(
 	ctx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)
 	defer cancel()
 
-	return runAgenticLoop(ctx, s, sess, sendEvent)
+	// A stopped turn ends quietly: the client gets its done event and no
+	// error, and the session takes the next message as usual.
+	ctx, endTurn := sess.startTurn(ctx)
+	defer endTurn()
+	content, thinking, inTokens, outTokens, err := runAgenticLoop(ctx, s, sess, sendEvent)
+	if err != nil && stoppedByUser(ctx) {
+		logging.Infof("agentd: turn stopped by the user (session %s)", sess.id)
+		err = nil
+	}
+	return content, thinking, inTokens, outTokens, err
 }
 
 

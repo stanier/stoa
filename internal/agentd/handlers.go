@@ -891,6 +891,10 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 				logging.Warnf("agentd: perm_response for unknown request ID %s", msg.PermResponse.RequestID)
 			}
 
+		case agentproto.MessageTypeCancel:
+			// Stop the running turn. Its goroutine still sends the done event.
+			sess.stopTurn()
+
 		default:
 			logging.Warnf("agentd: unknown client message type: %q", msg.Type)
 		}

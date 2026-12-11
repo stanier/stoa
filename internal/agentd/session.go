@@ -89,6 +89,10 @@ type Session struct {
 	// parent conversation. Buffered to handle burst completions without blocking.
 	resultQueue chan subAgentResult
 
+	// stopCurrentTurn cancels the running turn when the user asks to stop it
+	// (see stopturn.go); nil when no turn is running.
+	stopCurrentTurn context.CancelCauseFunc
+
 	// perSessionTools holds tool implementations that are specific to this session
 	// (e.g. spawn_agent, message_agent). Checked before the global skill registry
 	// in executeToolCall so real implementations shadow global stubs.

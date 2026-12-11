@@ -110,6 +110,9 @@
   let permRequest   = $state(null)
   let pendingFiles  = $state([])
   let uploading     = $state(false)
+  // turnRunning is true from sending a message until its done event, so the
+  // Stop button can cancel the turn.
+  let turnRunning   = $state(false)
   let fileInput     = null
   let ws            = null
   let msgEnd        = null
@@ -261,7 +264,7 @@
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     ws = new WebSocket(`${proto}://${location.host}/ws/${sessionId}`)
     ws.onopen  = () => { connected = true; error = null }
-    ws.onclose = () => { connected = false }
+    ws.onclose = () => { connected = false; turnRunning = false }
     ws.onerror = () => { error = 'Connection lost — reload to reconnect.' }
     ws.onmessage = ({ data }) => {
       try { handleEvent(JSON.parse(data)) } catch {}
@@ -291,6 +294,7 @@
       }
 
       case 'done': {
+        turnRunning = false
         const last = messages.findLast(m => m.kind === 'assistant')
         if (last) {
           if (ev.done?.full_content  !== undefined) last.content  = ev.done.full_content
@@ -460,7 +464,15 @@
     messages = [...messages, { kind: 'user', content: text || '', attachments: sentAttachments.map(f => ({ name: f.name, attachmentId: f.attachmentId, path: f.path, size: fmtSize(f.size) })) }]
     scrollToBottom()
     ws.send(JSON.stringify({ type: 'send_message', send_message: payload }))
+    turnRunning = true
     onSessionEnd?.()
+  }
+
+  // stopTurn asks agentd to stop the running turn; the turn's done event
+  // follows and clears turnRunning.
+  function stopTurn() {
+    if (!connected || !turnRunning) return
+    ws.send(JSON.stringify({ type: 'cancel' }))
   }
 
   function onKeydown(e) {
@@ -860,6 +872,13 @@
   }
   button.send:hover:not(:disabled) { background: var(--accent-light); }
   button.send:disabled { opacity: 0.4; cursor: not-allowed; }
+  button.stop {
+    background: none; color: var(--danger-light); border: 1px solid var(--danger-btn-hover);
+    border-radius: 8px; padding: 0 0.9rem; font-size: 0.9rem; cursor: pointer;
+    align-self: flex-end; height: 42px; transition: background .15s;
+  }
+  button.stop:hover:not(:disabled) { background: var(--danger-bg); }
+  button.stop:disabled { opacity: 0.4; cursor: not-allowed; }
 
   button.attach.mic.active { color: var(--bg); background: var(--accent); border-color: var(--accent); }
   .voice-mark { font-size: 0.75rem; opacity: 0.7; margin-right: 0.3rem; }
@@ -1082,6 +1101,11 @@
         onclick={() => { voiceOn = !voiceOn }}
         title={voiceOn ? 'End voice mode' : 'Talk to this model (voice mode)'}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>
+      </button>
+    {/if}
+    {#if turnRunning}
+      <button class="stop" onclick={stopTurn} disabled={!connected} title="Stop the current reply">
+        Stop
       </button>
     {/if}
     <button class="send" onclick={send}

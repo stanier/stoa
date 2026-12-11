@@ -714,6 +714,9 @@ func (l *localConn) serve() {
 					logging.Warnf("agentd: local: perm_response for unknown request ID %s", msg.PermResponse.RequestID)
 				}
 
+			case agentproto.MessageTypeCancel:
+				l.sess.stopTurn()
+
 			default:
 				logging.Warnf("agentd: local: unknown client message type: %q", msg.Type)
 			}
