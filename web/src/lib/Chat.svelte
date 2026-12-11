@@ -385,6 +385,19 @@
         break
       }
 
+      case 'step_budget': {
+        // The turn used its whole step budget while the model still wanted
+        // tools. Offer to continue; agentd resumes from the last tool result.
+        messages = [...messages, {
+          kind:      'step_budget',
+          steps:     ev.step_budget?.max_steps ?? 0,
+          openTasks: ev.step_budget?.open_tasks ?? 0,
+          continued: false,
+        }]
+        scrollToBottom()
+        break
+      }
+
       case 'error': {
         error = ev.error?.message ?? 'Unknown error'
         if (ev.error?.fatal) { connected = false; onSessionEnd?.() }
@@ -465,6 +478,13 @@
 
   function onKeydown(e) {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
+  }
+
+  function continueTurn(msg) {
+    if (!connected || msg.continued) return
+    msg.continued = true
+    messages = messages
+    ws.send(JSON.stringify({ type: 'continue' }))
   }
 
   function respondPerm(approved) {
@@ -780,6 +800,14 @@
     text-align: center; max-width: 60%;
   }
 
+  .step-budget-notice { display: flex; align-items: center; gap: 0.5rem; justify-content: center; }
+  .continue-btn {
+    background: var(--accent); color: var(--bg); border: none;
+    border-radius: 5px; padding: 0.15rem 0.6rem; font-size: 0.75rem; font-weight: 500; cursor: pointer;
+  }
+  .continue-btn:hover { background: var(--accent-light); }
+  .continue-btn:disabled { opacity: 0.5; cursor: default; }
+
   .error-banner {
     background: var(--danger-bg); border-top: 1px solid var(--danger-btn-hover);
     color: var(--danger-light); font-size: 0.85rem; padding: 0.5rem 1.25rem; flex-shrink: 0;
@@ -1002,6 +1030,18 @@
       {:else if msg.kind === 'decision'}
         <div class="msg-decision">
           <DecisionResult entry={msg.entry} />
+        </div>
+
+      {:else if msg.kind === 'step_budget'}
+        <div class="msg-compaction">
+          <div class="compaction-notice step-budget-notice">
+            Paused after {msg.steps} steps{#if msg.openTasks} · {msg.openTasks} open {msg.openTasks === 1 ? 'task' : 'tasks'}{/if}
+            {#if msg.continued}
+              · continuing
+            {:else}
+              <button class="continue-btn" onclick={() => continueTurn(msg)} disabled={!connected}>Continue</button>
+            {/if}
+          </div>
         </div>
 
       {:else if msg.kind === 'compaction'}
