@@ -8,8 +8,9 @@ import (
 	"github.com/stanier/stoa/internal/chat"
 )
 
-// openTestDB opens the database named by STOA_TEST_AGENTDB_URL, migrated to
-// the latest schema. Skipped when unset.
+// TestMessages_ToolCallsRoundTrip checks that tool calls survive both
+// InsertMessages and ReplaceMessages (compaction, clear and restore rewrite
+// the stored history through the latter).
 func TestMessages_ToolCallsRoundTrip(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
@@ -30,10 +31,23 @@ func TestMessages_ToolCallsRoundTrip(t *testing.T) {
 		chat.NewToolResultMessage("list_dir", "call_b", "no such dir", false),
 		chat.NewAssistantMessage("Both done."),
 	}
-	if err := db.InsertMessages(ctx, id, msgs, 0); err != nil {
-		t.Fatalf("insert: %v", err)
+	for _, write := range []struct {
+		name string
+		run  func() error
+	}{
+		{"insert", func() error { return db.InsertMessages(ctx, id, msgs, 0) }},
+		{"replace", func() error { return db.ReplaceMessages(ctx, id, msgs) }},
+	} {
+		if err := write.run(); err != nil {
+			t.Fatalf("%s: %v", write.name, err)
+		}
+		checkToolCallsRoundTrip(t, db, id, msgs)
 	}
-	got, err := db.GetMessages(ctx, id)
+}
+
+func checkToolCallsRoundTrip(t *testing.T, db *DB, id string, msgs []chat.Message) {
+	t.Helper()
+	got, err := db.GetMessages(context.Background(), id)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
