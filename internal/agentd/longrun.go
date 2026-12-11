@@ -102,7 +102,7 @@ func (s *Server) callTools(sess *Session, tools []llm.Tool) []llm.Tool {
 //   - Compaction summaries (role "summary") become user messages. The LLM
 //     clients drop the summary role, so without this the model never saw what
 //     compaction kept. The display-only markers are left out.
-//   - A session-state note is appended to the last user message: the task
+//   - A session-state note is added as a final user message: the task
 //     list, how many steps are left, and a hand-off after compaction or a
 //     paused turn. It is rebuilt from session state on every call rather than
 //     stored in the history, so compaction cannot lose it.
@@ -149,12 +149,10 @@ func (s *Server) callMessages(sess *Session, msgs []chat.Message, stepsLeft, bud
 	if note == "" {
 		return out
 	}
-	if n := len(out); n > 0 && out[n-1].Role == chat.RoleUser {
-		out[n-1].Content += "\n\n" + note
-	} else {
-		out = append(out, chat.NewUserMessage(note))
-	}
-	return out
+	// The note goes in a message of its own rather than onto the last one:
+	// the last message stays byte-identical on the next call, when it is no
+	// longer last, so a cached prompt prefix still covers it.
+	return append(out, chat.NewUserMessage(note))
 }
 
 // sessionStateNote renders the note callMessages appends, or "" when there is

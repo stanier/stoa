@@ -337,14 +337,19 @@ func TestCallMessages_SummaryAndNote(t *testing.T) {
 	if history[3].Content != before || history[1].Role != chat.RoleSummary {
 		t.Fatal("callMessages modified the history it was given")
 	}
-	if len(out) != 3 {
-		t.Fatalf("got %d messages, want 3 (marker dropped): %+v", len(out), out)
+	if len(out) != 4 {
+		t.Fatalf("got %d messages, want 4 (marker dropped, note added): %+v", len(out), out)
 	}
 	if out[1].Role != chat.RoleUser || !strings.Contains(out[1].Content, "we built the parser") {
 		t.Errorf("summary not sent as a user message: %+v", out[1])
 	}
-	if !strings.HasPrefix(out[2].Content, "next?\n\n<session-state>") || !strings.Contains(out[2].Content, "Goal: Ship it") {
-		t.Errorf("note not on the last user message: %q", out[2].Content)
+	// The note is a message of its own, so the user's message is sent as it
+	// was stored and stays identical when it is no longer last (prompt caching).
+	if out[2].Content != "next?" {
+		t.Errorf("user message changed: %q", out[2].Content)
+	}
+	if out[3].Role != chat.RoleUser || !strings.HasPrefix(out[3].Content, "<session-state>") || !strings.Contains(out[3].Content, "Goal: Ship it") {
+		t.Errorf("note is not the final message: %+v", out[3])
 	}
 
 	// Nothing to add: the same slice comes back.
