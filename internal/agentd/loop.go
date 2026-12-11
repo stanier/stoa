@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/stanier/stoa/internal/logging"
 	"github.com/stanier/stoa/internal/permissions"
 	"github.com/stanier/stoa/internal/presidio"
+	"github.com/stanier/stoa/internal/skills"
 )
 
 // handleMessage appends the user's content to the session history and runs the
@@ -464,9 +466,10 @@ func appendToolResult(sess *Session, toolUseID, toolName, content string, succes
 // message answering the call's ID.
 // Per-session tools (e.g. spawn_agent) are checked before the global skill registry
 // so that real implementations shadow stubs.
-// Returns (resultText, succeeded, fatalError). A non-nil fatalError means the
-// tool did not run to completion and nothing was appended; the caller records
-// the failure.
+// Returns (resultText, succeeded, fatalError). A tool that fails to run is
+// reported to the model as a failed result; fatalError is set only when the
+// turn's context is done, in which case nothing was appended and the caller
+// records the failure.
 func executeToolCall(
 	ctx context.Context,
 	s *Server,
@@ -508,11 +511,21 @@ func executeToolCall(
 	}
 
 	// Execute the tool.
-	result, err := tool.Execute(ctx, json.RawMessage(toolUse.Parameters))
+	result, err := runTool(ctx, tool, json.RawMessage(toolUse.Parameters))
 	s.metrics.toolCallDuration.WithLabelValues(toolUse.Name).Observe(time.Since(toolStart).Seconds())
 	if err != nil {
 		s.metrics.toolCallsTotal.WithLabelValues(toolUse.Name, "error").Inc()
-		return "", false, fmt.Errorf("tool execution failed: %w", err)
+		if ctx.Err() != nil {
+			// The turn was cancelled or ran out of time: stop it.
+			return "", false, fmt.Errorf("tool execution failed: %w", err)
+		}
+		// Any other failure (a dropped MCP connection, a timeout inside the
+		// tool, a panic) is the model's to see and work around, as with a
+		// tool that reports its own error.
+		logging.Warnf("agentd: tool %s failed to run: %v", toolUse.Name, err)
+		errMsg := fmt.Sprintf("Tool '%s' failed to run: %v", toolUse.Name, err)
+		appendToolResult(sess, toolUse.ID, toolUse.Name, errMsg, false)
+		return "ERROR: " + errMsg, false, nil
 	}
 
 	if !result.Success {
@@ -536,4 +549,16 @@ func executeToolCall(
 	appendToolResult(sess, toolUse.ID, toolUse.Name, paged, true)
 
 	return paged, true, nil
+}
+
+// runTool executes a tool and turns a panic inside it into an error, so one
+// faulty tool can't take down the session.
+func runTool(ctx context.Context, tool skills.Tool, params json.RawMessage) (result skills.ToolResult, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			logging.Errorf("agentd: tool %s panicked: %v\n%s", tool.Name(), r, debug.Stack())
+			err = fmt.Errorf("tool panicked: %v", r)
+		}
+	}()
+	return tool.Execute(ctx, params)
 }
