@@ -141,7 +141,7 @@ func (t *SpawnAgentTool) Execute(ctx context.Context, params json.RawMessage) (s
 // and pipes the result back through sess.resultQueue.
 func spawnSubAgentInSession(s *Server, sess *Session, persona, task string) string {
 	agentID := uuid.New().String()
-	childCtx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)
+	childCtx, cancel := context.WithTimeout(context.Background(), s.turnTimeout())
 	// Permission prompts from the child go to the parent session's client.
 	childCtx = permissions.WithSessionID(childCtx, sess.id)
 

@@ -109,7 +109,7 @@ func runAgenticLoop(
 		llmKey := sess.llmKey // set again on reconnect; read under the lock
 		sess.mu.Unlock()
 		// Summaries become visible to the model and the session-state note
-		// (task list, steps left, hand-offs) rides on the last user message.
+		// (task list, steps left, hand-offs) is added as a final message.
 		msgs = s.callMessages(sess, msgs, budget-iteration, budget, iteration == 0)
 
 		// Debug: dump message history shape so conversation confusion is diagnosable.
@@ -295,6 +295,7 @@ func runAgenticLoop(
 			})
 
 			if shouldContinue {
+				s.betweenSteps(ctx, sess, lastInputTokens, iterOutputTokens, sendEvent)
 				continue
 			}
 		}

@@ -13,8 +13,8 @@ import (
 
 // keepsCallingTools is a fake model that calls task_list until finish is set,
 // then replies.
-func keepsCallingTools(finish *bool) *scriptedLLM {
-	return &scriptedLLM{reply: func(n int) llm.StreamChunk {
+func keepsCallingTools(finish *bool) *longRunLLM {
+	return &longRunLLM{reply: func(n int) llm.StreamChunk {
 		if *finish {
 			return llm.StreamChunk{Content: "all done"}
 		}
@@ -58,7 +58,7 @@ func findEvent(events []agentproto.Event, typ agentproto.EventType) *agentproto.
 // exerciseContinue runs the whole step-budget protocol through a client:
 // a session with max_steps 2, a model that keeps calling tools, a
 // step_budget event, then "continue" to finish.
-func exerciseContinue(t *testing.T, client agentproto.Client, llmc *scriptedLLM, finish *bool) {
+func exerciseContinue(t *testing.T, client agentproto.Client, llmc *longRunLLM, finish *bool) {
 	t.Helper()
 	ctx := context.Background()
 

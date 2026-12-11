@@ -13,7 +13,7 @@ A turn may make `max_steps` LLM calls (each usually followed by one tool call).
 The budget comes from, in order: the session's `SessionConfig.max_steps`, the
 persona's `max_steps`, `agentd.max_steps`, then 10. Every budget is capped by
 `agentd.max_steps_limit` (default 200). A whole turn is also bounded by
-`agentd.turn_timeout` (default 5m).
+`agentd.turn_timeout` (default 5m), and so is each sub-agent's run.
 
 When a turn uses its whole budget while the model still wants tools, agentd
 does not end silently any more. It sends a `step_budget` event
@@ -41,10 +41,17 @@ is set. Actions:
 | `update` | Changes one task's `status` (`todo`, `in_progress`, `done`, `blocked`, `dropped`). `done` needs `evidence`; `dropped` needs a `note` |
 | `log` | Appends a progress note (the last 50 are kept, older ones are counted) |
 
-On every LLM call agentd appends a `<session-state>` note to the last user
-message (or adds one) with the open tasks, the ids of finished ones, the last
-five progress notes, and a warning when few calls are left. Nothing is added
-when there is nothing to say, so the history is not copied on every call.
+On every LLM call agentd adds a `<session-state>` note as a final user
+message with the open tasks, the ids of finished ones, the last five progress
+notes, and a warning when few calls are left. Nothing is added when there is
+nothing to say, so the history is not copied on every call. The note is never
+stored and never edited into an earlier message, so the messages before it are
+byte-identical from one call to the next.
+
+With prompt caching (PR #22), a cache breakpoint on the note itself is wasted:
+the next call has no note at that position. When both land, the breakpoint
+should go on the last message before the note. That is a small follow-up in
+`applyPromptCaching` (skip a trailing session-state message), not done here.
 
 The list is stored with the session: in DB mode in the `agentd_session_work`
 table (migration 00018), in file mode as `work` in the session file. It is
@@ -53,28 +60,41 @@ cleared by `/clear` (the session's step budget is kept).
 
 ## Compaction
 
-Two fixes make compaction safe for long work:
-
-- The compaction summary (`chat.RoleSummary`) used to be dropped by the LLM
-  clients, so after compaction the model saw nothing of the earlier
-  conversation. agentd and the standalone TUI now send it as a user message
-  that starts `[Summary of the earlier conversation, which was compacted]`
-  (`chat.ForModel`), and leave out the short on-screen compaction notices.
-- In DB mode, messages added after a compaction were inserted at sequence
-  numbers that already existed and silently lost, and a restart restored the
-  pre-compaction history. agentd now rewrites the session's messages in one
-  transaction after a compaction or a restore (`agentdb.ReplaceMessages`).
+The compaction summary (`chat.RoleSummary`) used to be dropped by the LLM
+clients, so after compaction the model saw nothing of the earlier
+conversation. agentd and the standalone TUI now send it as a user message
+that starts `[Summary of the earlier conversation, which was compacted]`
+(`chat.ForModel`), and leave out the short on-screen compaction notices.
 
 The first call after a compaction also gets a hand-off in the
 `<session-state>` note: the conversation was just compacted, and the task list
 is authoritative over the summary.
 
+Auto-compaction also runs between the steps of a turn, not only when the turn
+ends, so a turn with a large step budget doesn't outgrow the context window
+before it finishes. After each tool result agentd adds the last call's input
+and output tokens and the new tool results; past `compaction.compact_threshold`
+it compacts before the next call (estimating from the history when the
+provider reports no token counts).
+
+The session is also saved after every step rather than only when the turn
+ends, so a restart in the middle of a long turn keeps the steps taken so far.
+The restored session ends on a tool result, and `continue` picks the turn up.
+
+The summarizer's prompt (`internal/prompts/defaults/compaction.txt`, and
+`compaction.DefaultSummaryPrompt` where no prompt registry is set up, as in
+agentd and `/compact`) asks for what an agent needs to carry on: the user's
+request and limits, decisions and dead ends, the state of the work and the next
+step, exact names and values, and open errors. It is told to carry an earlier
+summary forward and not to copy the task list. Its transcript labels earlier
+summaries and tool results by name and leaves out the compaction markers.
+
 ## Trying it
 
 - In a test, use a fake `llm.Client` that always returns a tool call (see
-  `scriptedLLM` in `internal/agentd/longrun_test.go`) and set
+  `longRunLLM` in `internal/agentd/longrun_test.go`) and set
   `SessionConfig.MaxSteps` to 2. Expect two LLM calls, then `step_budget` and
-  `done`. Send `continue` and expect the next call's last user message to hold
+  `done`. Send `continue` and expect the next call's last message to hold
   a `<session-state>` note that says the previous turn stopped at its budget,
   and `task_list` among the offered tools.
 - By hand, set `agentd.max_steps: 3` and ask for something that takes several

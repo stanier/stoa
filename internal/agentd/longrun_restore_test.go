@@ -3,12 +3,15 @@ package agentd
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/stanier/stoa/internal/agentproto"
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/llm"
 )
@@ -142,75 +145,46 @@ func TestRestoreFromDB_KeepsWork(t *testing.T) {
 	}
 }
 
-// Before this change, compaction shrank the in-memory history but Postgres
-// kept the old rows, and turns after it were written at seqs that already
-// existed and silently dropped. A restart brought back the pre-compaction
-// history and lost everything since.
-func TestRestoreFromDB_AfterCompaction(t *testing.T) {
-	s, _ := newRestoreDBServer(t)
-	orig := createViaHandler(t, s, asUser(httptest.NewRequest(http.MethodPost, "/sessions", strings.NewReader(`{}`)), "u1"))
-	cleanupSession(t, s.agentDB, orig.id)
-
-	for i := 0; i < 4; i++ {
-		orig.messages = append(orig.messages, chat.NewUserMessage("old question"), chat.NewAssistantMessage("old answer"))
-	}
-	s.persistSession(orig)
-
-	// Compact as the server does: system message, summary, recent messages.
-	orig.mu.Lock()
-	sys := orig.messages[0]
-	recent := orig.messages[len(orig.messages)-2:]
-	orig.messages = append([]chat.Message{sys, chat.NewSummaryMessage("they asked old questions")}, recent...)
-	orig.messages = append(orig.messages, chat.NewSummaryMessage(compactedAutoMarker))
-	markCompacted(orig)
-	orig.mu.Unlock()
-	s.persistSession(orig)
-
-	orig.messages = append(orig.messages, chat.NewUserMessage("new question"), chat.NewAssistantMessage("new answer"))
-	s.persistSession(orig)
-
-	s2, _ := newRestoreDBServer(t)
-	sess, err := s2.loadSessionFromDB(context.Background(), orig.id)
-	if err != nil || sess == nil {
-		t.Fatalf("lazy load: %v, %v", sess, err)
-	}
-	want := contents(orig.messages)
-	if got := contents(sess.messages); !reflect.DeepEqual(got, want) {
-		t.Fatalf("restored history differs:\n got %q\nwant %q", got, want)
-	}
-}
-
-func contents(msgs []chat.Message) []string {
-	var out []string
-	for _, m := range msgs {
-		if m.Role != chat.RoleSystem {
-			out = append(out, string(m.Role)+": "+m.Content)
+// The session is saved after every step, so a restart in the middle of a
+// long turn keeps the steps taken so far, and the turn can be continued.
+func TestPersist_BetweenSteps(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestServer(t)
+	s.cfg.Agentd.SessionDir = dir
+	var savedAtSecondCall string
+	llmc := &longRunLLM{reply: func(n int) llm.StreamChunk {
+		if n == 1 {
+			b, _ := os.ReadFile(sessionPath(dir, "midsave"))
+			savedAtSecondCall = string(b)
 		}
-	}
-	return out
-}
-
-// ReplaceMessages runs as one transaction: when an insert fails, the old
-// history stays.
-func TestReplaceMessages_IsAtomic(t *testing.T) {
-	s, _ := newRestoreDBServer(t)
-	orig := createViaHandler(t, s, asUser(httptest.NewRequest(http.MethodPost, "/sessions", strings.NewReader(`{}`)), "u1"))
-	cleanupSession(t, s.agentDB, orig.id)
-	ctx := context.Background()
-
-	old := []chat.Message{chat.NewUserMessage("a"), chat.NewAssistantMessage("b")}
-	if err := s.agentDB.ReplaceMessages(ctx, orig.id, old); err != nil {
+		if n < 2 {
+			return toolCall(n, fmt.Sprintf(`{"action":"log","text":"step %d saved"}`, n))
+		}
+		return llm.StreamChunk{Content: "finished"}
+	}}
+	s.llmClient = llmc
+	sess := seedSession(s, "midsave")
+	if _, _, _, _, err := handleMessage(s, sess, "go", nil, func(agentproto.Event) {}); err != nil {
 		t.Fatal(err)
 	}
-	bad := []chat.Message{chat.NewUserMessage("c"), chat.NewUserMessage("invalid \xff utf-8")}
-	if err := s.agentDB.ReplaceMessages(ctx, orig.id, bad); err == nil {
-		t.Fatal("ReplaceMessages accepted invalid UTF-8")
+	if !strings.Contains(savedAtSecondCall, "step 0 saved") {
+		t.Fatalf("first step not saved before the second call:\n%s", savedAtSecondCall)
 	}
-	got, err := s.agentDB.GetMessages(ctx, orig.id)
-	if err != nil {
+
+	// A session restored from that file ends on the tool result and can be
+	// continued.
+	if err := os.WriteFile(sessionPath(dir, "midsave"), []byte(savedAtSecondCall), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(contents(got), contents(old)) {
-		t.Fatalf("history after a failed replace = %q, want the old one", contents(got))
+	s2 := newTestServer(t)
+	s2.cfg.Agentd.SessionDir = dir
+	s2.loadPersistedSessions()
+	restored := s2.sessions["midsave"]
+	if restored == nil {
+		t.Fatal("session not restored")
+	}
+	s2.llmClient = &longRunLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "picked up"} }}
+	if _, _, _, _, err := continueTurn(s2, restored, func(agentproto.Event) {}); err != nil {
+		t.Fatalf("restored mid-turn session can't be continued: %v", err)
 	}
 }

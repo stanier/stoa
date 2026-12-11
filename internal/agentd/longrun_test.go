@@ -17,16 +17,16 @@ import (
 	"github.com/stanier/stoa/internal/llm"
 )
 
-// scriptedLLM is an llm.Client whose reply to call n comes from reply(n).
+// longRunLLM is an llm.Client whose reply to call n comes from reply(n).
 // It records the messages and tools of every call.
-type scriptedLLM struct {
+type longRunLLM struct {
 	mu    sync.Mutex
 	calls [][]chat.Message
 	tools [][]llm.Tool
 	reply func(n int) llm.StreamChunk
 }
 
-func (c *scriptedLLM) StreamMessage(_ context.Context, msgs []chat.Message, tools []llm.Tool) (<-chan llm.StreamChunk, error) {
+func (c *longRunLLM) StreamMessage(_ context.Context, msgs []chat.Message, tools []llm.Tool) (<-chan llm.StreamChunk, error) {
 	c.mu.Lock()
 	n := len(c.calls)
 	c.calls = append(c.calls, append([]chat.Message(nil), msgs...))
@@ -39,19 +39,19 @@ func (c *scriptedLLM) StreamMessage(_ context.Context, msgs []chat.Message, tool
 	close(ch)
 	return ch, nil
 }
-func (c *scriptedLLM) SendMessage(context.Context, []chat.Message, []llm.Tool) (string, error) {
+func (c *longRunLLM) SendMessage(context.Context, []chat.Message, []llm.Tool) (string, error) {
 	return "the earlier work was about the widget", nil
 }
-func (c *scriptedLLM) ListModels(context.Context) ([]string, error)           { return nil, nil }
-func (c *scriptedLLM) ListModelInfo(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
+func (c *longRunLLM) ListModels(context.Context) ([]string, error)           { return nil, nil }
+func (c *longRunLLM) ListModelInfo(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 
-func (c *scriptedLLM) call(n int) []chat.Message {
+func (c *longRunLLM) call(n int) []chat.Message {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.calls[n]
 }
 
-func (c *scriptedLLM) callCount() int {
+func (c *longRunLLM) callCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.calls)
@@ -227,7 +227,7 @@ func TestLoop_StopsAtBudgetAndContinues(t *testing.T) {
 	s := newTestServer(t)
 	s.cfg.Agentd.MaxSteps = 3
 	finish := false
-	llmc := &scriptedLLM{reply: func(n int) llm.StreamChunk {
+	llmc := &longRunLLM{reply: func(n int) llm.StreamChunk {
 		if finish {
 			return llm.StreamChunk{Content: "all done"}
 		}
@@ -305,7 +305,7 @@ func toolNames(tools []llm.Tool) string {
 func TestLoop_TaskListCanBeDisabled(t *testing.T) {
 	s := newTestServer(t)
 	s.cfg.Agentd.DisableTaskList = true
-	llmc := &scriptedLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "hi"} }}
+	llmc := &longRunLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "hi"} }}
 	s.llmClient = llmc
 	sess := seedSession(s, "off")
 	if _, _, _, _, err := handleMessage(s, sess, "hello", nil, func(agentproto.Event) {}); err != nil {
@@ -337,14 +337,19 @@ func TestCallMessages_SummaryAndNote(t *testing.T) {
 	if history[3].Content != before || history[1].Role != chat.RoleSummary {
 		t.Fatal("callMessages modified the history it was given")
 	}
-	if len(out) != 3 {
-		t.Fatalf("got %d messages, want 3 (marker dropped): %+v", len(out), out)
+	if len(out) != 4 {
+		t.Fatalf("got %d messages, want 4 (marker dropped, note added): %+v", len(out), out)
 	}
 	if out[1].Role != chat.RoleUser || !strings.Contains(out[1].Content, "we built the parser") {
 		t.Errorf("summary not sent as a user message: %+v", out[1])
 	}
-	if !strings.HasPrefix(out[2].Content, "next?\n\n<session-state>") || !strings.Contains(out[2].Content, "Goal: Ship it") {
-		t.Errorf("note not on the last user message: %q", out[2].Content)
+	// The note is a message of its own, so the user's message is sent as it
+	// was stored and stays identical when it is no longer last (prompt caching).
+	if out[2].Content != "next?" {
+		t.Errorf("user message changed: %q", out[2].Content)
+	}
+	if out[3].Role != chat.RoleUser || !strings.HasPrefix(out[3].Content, "<session-state>") || !strings.Contains(out[3].Content, "Goal: Ship it") {
+		t.Errorf("note is not the final message: %+v", out[3])
 	}
 
 	// Nothing to add: the same slice comes back.
@@ -359,7 +364,7 @@ func TestCallMessages_SummaryAndNote(t *testing.T) {
 func TestCompaction_HandsOffTaskList(t *testing.T) {
 	s := newTestServer(t)
 	s.cfg.Compaction = config.CompactionConfig{Enabled: true, CompactThreshold: 10, MaxTokens: 1000, KeepRecent: 2}
-	llmc := &scriptedLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "ok"} }}
+	llmc := &longRunLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "ok"} }}
 	s.llmClient = llmc
 	sess := seedSession(s, "compact")
 	_, _ = sess.tasks.apply(taskListInput{Action: "log", Text: "parser works; tests next"}, time.Now())
@@ -388,5 +393,142 @@ func TestCompaction_HandsOffTaskList(t *testing.T) {
 	}
 	if sess.compactedSinceCall {
 		t.Error("hand-off note not consumed by the call")
+	}
+}
+
+// continue works when the history ends with a tool result, whether it is
+// stored as a user message or as a tool message, and not after the model's
+// reply.
+// A turn that outgrows the compaction threshold is compacted between steps,
+// not only when it ends, and the next call gets the summary and hand-off.
+func TestCompaction_BetweenSteps(t *testing.T) {
+	s := newTestServer(t)
+	s.cfg.Compaction = config.CompactionConfig{Enabled: true, CompactThreshold: 500, MaxTokens: 1000, KeepRecent: 2}
+	llmc := &longRunLLM{reply: func(n int) llm.StreamChunk {
+		if n < 2 {
+			c := toolCall(n, `{"action":"log","text":"step done"}`)
+			c.InputTokens = 400 * (n + 1) // 400, then 800: over the threshold
+			return c
+		}
+		return llm.StreamChunk{Content: "finished", InputTokens: 100}
+	}}
+	s.llmClient = llmc
+	sess := seedSession(s, "midturn")
+	for i := 0; i < 4; i++ {
+		sess.messages = append(sess.messages, chat.NewUserMessage(strings.Repeat("x", 200)), chat.NewAssistantMessage("ok"))
+	}
+
+	send, events := collectEvents()
+	if _, _, _, _, err := handleMessage(s, sess, "keep going", nil, send); err != nil {
+		t.Fatal(err)
+	}
+	if n := llmc.callCount(); n != 3 {
+		t.Fatalf("got %d LLM calls, want 3", n)
+	}
+	compactions := 0
+	for _, e := range events() {
+		if e.Type == agentproto.EventTypeCompaction {
+			compactions++
+		}
+	}
+	if compactions != 1 {
+		t.Errorf("got %d compaction events, want 1 (after the second step)", compactions)
+	}
+	var second, third strings.Builder
+	for _, m := range llmc.call(1) {
+		second.WriteString(m.Content + "\n")
+	}
+	for _, m := range llmc.call(2) {
+		third.WriteString(m.Content + "\n")
+	}
+	if strings.Contains(second.String(), "the earlier work was about the widget") {
+		t.Error("compacted before the threshold was passed")
+	}
+	for _, want := range []string{"the earlier work was about the widget", "just compacted", "step done"} {
+		if !strings.Contains(third.String(), want) {
+			t.Errorf("call after mid-turn compaction missing %q:\n%s", want, third.String())
+		}
+	}
+}
+
+// Earlier results are already in the last call's input count, so a turn
+// whose calls stay under the threshold is not compacted however many results
+// it piles up.
+func TestCompaction_BetweenStepsCountsOnlyNewResults(t *testing.T) {
+	s := newTestServer(t)
+	s.cfg.Compaction = config.CompactionConfig{Enabled: true, CompactThreshold: 500, MaxTokens: 1000, KeepRecent: 2}
+	llmc := &longRunLLM{reply: func(n int) llm.StreamChunk {
+		if n < 6 {
+			// Log a long note, then view the list: each view result repeats
+			// the notes, so the results add up to well over the threshold.
+			c := toolCall(n, `{"action":"view"}`)
+			if n == 0 {
+				c = toolCall(n, fmt.Sprintf(`{"action":"log","text":"%s"}`, strings.Repeat("z", 400)))
+			}
+			c.InputTokens = 300
+			return c
+		}
+		return llm.StreamChunk{Content: "finished", InputTokens: 300}
+	}}
+	s.llmClient = llmc
+	sess := seedSession(s, "noover")
+	send, events := collectEvents()
+	if _, _, _, _, err := handleMessage(s, sess, "go", nil, send); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events() {
+		if e.Type == agentproto.EventTypeCompaction {
+			t.Fatal("compacted although no call came near the threshold")
+		}
+	}
+}
+
+func TestTrailingToolResultTokens(t *testing.T) {
+	// Results stored as user messages come one per step with nothing between
+	// them, so only the last is new since the previous call.
+	userResults := []chat.Message{
+		chat.NewUserMessage("do it"),
+		chat.NewUserMessage("[Tool result for a]: " + strings.Repeat("a", 3979)), // 4000 chars
+		chat.NewUserMessage("[Tool error for b]: " + strings.Repeat("b", 80)),    // 100 chars
+	}
+	if got, want := trailingToolResultTokens(userResults), 100/4+1; got != want {
+		t.Errorf("user-message results: got %d, want %d (the last result only)", got, want)
+	}
+	// Tool messages follow the assistant message that made the calls; all of
+	// them are new.
+	call := chat.NewAssistantMessage("")
+	toolMsgs := []chat.Message{
+		chat.NewMessage(chat.RoleTool, strings.Repeat("o", 4000)),
+		call,
+		chat.NewMessage(chat.RoleTool, strings.Repeat("r", 400)),
+		chat.NewMessage(chat.RoleTool, strings.Repeat("s", 400)),
+	}
+	if got, want := trailingToolResultTokens(toolMsgs), (400/4+1)*2; got != want {
+		t.Errorf("tool messages: got %d, want %d (those after the assistant message)", got, want)
+	}
+	if got := trailingToolResultTokens([]chat.Message{chat.NewUserMessage("hi")}); got != 0 {
+		t.Errorf("plain user message counted: %d", got)
+	}
+}
+
+func TestContinueTurn_WhatCanBeContinued(t *testing.T) {
+	s := newTestServer(t)
+	s.llmClient = &longRunLLM{reply: func(int) llm.StreamChunk { return llm.StreamChunk{Content: "ok"} }}
+	send, _ := collectEvents()
+	for _, tc := range []struct {
+		name string
+		last chat.Message
+		want bool
+	}{
+		{"user", chat.NewUserMessage("[Tool result for x]: 1"), true},
+		{"tool", chat.NewToolResultMessage("x", "call_1", "1", true), true},
+		{"assistant", chat.NewAssistantMessage("done"), false},
+	} {
+		sess := seedSession(s, "cont-"+tc.name)
+		sess.messages = append(sess.messages, chat.NewUserMessage("go"), tc.last, chat.NewSummaryMessage(compactedAutoMarker))
+		_, _, _, _, err := continueTurn(s, sess, send)
+		if got := err != errNothingToContinue; got != tc.want {
+			t.Errorf("%s: can continue = %v (err %v), want %v", tc.name, got, err, tc.want)
+		}
 	}
 }
