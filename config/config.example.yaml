@@ -387,6 +387,16 @@ mcp:
           rank: 2
           reason: "Shell commands require explicit approval"
 
+# agentd:
+#   # Drop Postgres-backed sessions unused this long from memory (reloaded on use).
+#   idle_session_ttl: 1h
+#   # Send old tool results to the model as a short note once the ones older
+#   # than the newest `keep` add up to more than `clear_at` bytes.
+#   tool_result_clearing:
+#     keep: 4
+#     clear_at: 200000
+#     disabled: false
+
 compaction:
   enabled: true
   max_tokens: 150000
