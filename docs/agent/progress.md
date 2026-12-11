@@ -5,6 +5,18 @@ AGENTS.md) and add an entry at the end. Newest entry first. Keep each entry
 short: what changed, what was verified and how, what is left or broken, and
 the next step you'd take. Don't paste logs; link the commit, PR or test.
 
+## 2026-12-11 · full-stack login and chat check
+
+- `TestFullStack_LoginAndChat` runs local-idp, apikeyd, authd, agentd (with
+  authd auth) and webd, and drives them like a browser: local-idp's login
+  form, CSRF, creating a session, chatting over webd's WebSocket proxy,
+  another user being refused, an agentd restart, and logout. It also checks
+  that model calls carry the user's own inference key, before and after the
+  restart.
+- All green on the first real run once the test itself was right; no product
+  bugs found in this path.
+- Not covered: the Svelte UI in a real browser.
+
 ## 2026-12-11 · e2e harness, feature list, startup routine
 
 - Added `e2e/`: a scripted OpenAI-compatible fake model (`e2e/fakellm`) and

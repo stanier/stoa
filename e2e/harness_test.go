@@ -35,7 +35,7 @@ import (
 )
 
 // binaries the suite needs, by ./cmd/<name>.
-var binaries = []string{"agentd", "auth-admin", "mcp-time", "mcp-filesystem"}
+var binaries = []string{"agentd", "auth-admin", "mcp-time", "mcp-filesystem", "authd", "local-idp", "webd", "apikeyd"}
 
 var binDir string
 
@@ -91,6 +91,9 @@ type agentdOpts struct {
 	Postgres bool
 	// ExtraYAML is appended to the generated config.yaml.
 	ExtraYAML string
+	// AuthdURL turns authentication on: agentd checks every request's token
+	// with this authd instead of running with AGENTD_NO_AUTH.
+	AuthdURL string
 }
 
 type agentd struct {
@@ -213,15 +216,23 @@ prompts:
 func (a *agentd) start() {
 	t := a.t
 	t.Helper()
-	port := freePort(t)
-	a.addr = fmt.Sprintf("127.0.0.1:%d", port)
-	cmd := exec.Command(bin("agentd"), "-port", fmt.Sprint(port))
+	// Keep the address across restarts, so clients (and webd) reconnect to
+	// the same place.
+	if a.addr == "" {
+		a.addr = fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	}
+	_, port, _ := strings.Cut(a.addr, ":")
+	cmd := exec.Command(bin("agentd"), "-port", port)
 	cmd.Env = append(cleanEnv(),
 		"HOME="+a.home,
-		"AGENTD_NO_AUTH=true",
 		"AGENTD_SESSION_DIR="+a.SessDir,
 		"FAKE_LLM_API_KEY=fake-key",
 	)
+	if a.opts.AuthdURL != "" {
+		cmd.Env = append(cmd.Env, "AGENTD_AUTHD_URL="+a.opts.AuthdURL)
+	} else {
+		cmd.Env = append(cmd.Env, "AGENTD_NO_AUTH=true")
+	}
 	if a.dbURL != "" {
 		cmd.Env = append(cmd.Env, "AGENTD_DATABASE_URL="+a.dbURL)
 	}
@@ -390,7 +401,12 @@ func (a *agentd) dial(id string) *wsClient {
 	if err != nil {
 		a.t.Fatalf("dial ws: %v", err)
 	}
-	c := &wsClient{t: a.t, ws: ws, events: make(chan agentproto.Event, 256), errs: make(chan error, 1)}
+	return newWSClient(a.t, ws)
+}
+
+// newWSClient reads events from ws in the background.
+func newWSClient(t *testing.T, ws *websocket.Conn) *wsClient {
+	c := &wsClient{t: t, ws: ws, events: make(chan agentproto.Event, 256), errs: make(chan error, 1)}
 	go func() {
 		for {
 			var raw string
@@ -407,7 +423,7 @@ func (a *agentd) dial(id string) *wsClient {
 			c.events <- ev
 		}
 	}()
-	a.t.Cleanup(func() { _ = ws.Close() })
+	t.Cleanup(func() { _ = ws.Close() })
 	return c
 }
 

@@ -5,39 +5,68 @@
       "id": "agentd.reply.stream",
       "category": "agent loop",
       "description": "A user message gets the model's reply streamed back over the session WebSocket, and both land in the session history.",
-      "steps": ["Create a session (POST /sessions)", "Open WS /sessions/:id/ws and send_message", "See chunk events, then done with full_content and token counts", "GET /sessions/:id/messages shows the user and assistant messages"],
+      "steps": [
+        "Create a session (POST /sessions)",
+        "Open WS /sessions/:id/ws and send_message",
+        "See chunk events, then done with full_content and token counts",
+        "GET /sessions/:id/messages shows the user and assistant messages"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_PlainReply"]
+      "verified_by": [
+        "TestAgentd_PlainReply"
+      ]
     },
     {
       "id": "agentd.reply.model-error",
       "category": "agent loop",
       "description": "When the model call fails, the client gets an error event and a done event, and the session keeps working.",
-      "steps": ["Make the model return an HTTP error", "See error then done", "Send another message and get a normal reply"],
+      "steps": [
+        "Make the model return an HTTP error",
+        "See error then done",
+        "Send another message and get a normal reply"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_ModelErrorThenRecovery"]
+      "verified_by": [
+        "TestAgentd_ModelErrorThenRecovery"
+      ]
     },
     {
       "id": "agentd.reply.busy",
       "category": "agent loop",
       "description": "A second message sent while a turn is running is rejected with an error instead of being interleaved.",
-      "steps": ["Send a message to a slow model", "Send a second one before done", "See one busy error, one done, and one model call"],
+      "steps": [
+        "Send a message to a slow model",
+        "Send a second one before done",
+        "See one busy error, one done, and one model call"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_BusySessionRejectsSecondMessage"]
+      "verified_by": [
+        "TestAgentd_BusySessionRejectsSecondMessage"
+      ]
     },
     {
       "id": "agentd.reply.thinking",
       "category": "agent loop",
       "description": "Reasoning from the model streams as thinking chunks, separate from the reply, when thinking is enabled for the session.",
-      "steps": ["PATCH /sessions/:id/config enable_oai_thinking", "Model sends reasoning_content then content", "Chunks carry thinking; done has full_thinking"],
+      "steps": [
+        "PATCH /sessions/:id/config enable_oai_thinking",
+        "Model sends reasoning_content then content",
+        "Chunks carry thinking; done has full_thinking"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_ThinkingStream"]
+      "verified_by": [
+        "TestAgentd_ThinkingStream"
+      ]
     },
     {
       "id": "agentd.reply.cancel",
       "category": "agent loop",
       "description": "The client can cancel a running turn.",
-      "steps": ["Send a message to a slow model", "Send a cancel client message", "The turn stops and done arrives promptly"],
+      "steps": [
+        "Send a message to a slow model",
+        "Send a cancel client message",
+        "The turn stops and done arrives promptly"
+      ],
       "passes": false,
       "notes": "agentproto defines MessageTypeCancel but agentd's WebSocket read loop does not handle it (logs unknown message type)."
     },
@@ -45,208 +74,377 @@
       "id": "agentd.titling",
       "category": "agent loop",
       "description": "With titling enabled, the first turn produces a title event and the title is listed with the session.",
-      "steps": ["Enable titling in config", "Send a first message", "See a title event", "GET /sessions shows the title"],
+      "steps": [
+        "Enable titling in config",
+        "Send a first message",
+        "See a title event",
+        "GET /sessions shows the title"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_Titling"]
+      "verified_by": [
+        "TestAgentd_Titling"
+      ]
     },
     {
       "id": "tools.discovery",
       "category": "tools",
       "description": "The model first sees only list_tools; calling it reveals the session's full tool set for later calls.",
-      "steps": ["First model request offers only list_tools", "Model calls list_tools", "Next request offers the MCP tools"],
+      "steps": [
+        "First model request offers only list_tools",
+        "Model calls list_tools",
+        "Next request offers the MCP tools"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_MCPToolRoundTrip"]
+      "verified_by": [
+        "TestAgentd_MCPToolRoundTrip"
+      ]
     },
     {
       "id": "tools.mcp.stdio",
       "category": "tools",
       "description": "A tool call runs on a real stdio MCP server and its output goes back to the model for the final answer.",
-      "steps": ["Configure mcp-time over stdio", "Model calls mcp_time_current_time", "tool_invoked and tool_result events; result is the current time in the asked zone", "The next model request contains the result"],
+      "steps": [
+        "Configure mcp-time over stdio",
+        "Model calls mcp_time_current_time",
+        "tool_invoked and tool_result events; result is the current time in the asked zone",
+        "The next model request contains the result"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_MCPToolRoundTrip"]
+      "verified_by": [
+        "TestAgentd_MCPToolRoundTrip"
+      ]
     },
     {
       "id": "tools.multiple-calls",
       "category": "tools",
       "description": "When one model response asks for several tool calls, all of them run.",
-      "steps": ["Model returns two tool calls in one response", "Both produce tool_result events", "The model sees both results"],
+      "steps": [
+        "Model returns two tool calls in one response",
+        "Both produce tool_result events",
+        "The model sees both results"
+      ],
       "passes": false,
-      "verified_by": ["TestAgentd_TwoToolCallsInOneResponse"],
+      "verified_by": [
+        "TestAgentd_TwoToolCallsInOneResponse"
+      ],
       "notes": "Known bug: the loop keeps only the last tool call (loop.go) and the OpenAI client emits calls in map order. The e2e check is skipped as a known bug."
     },
     {
       "id": "tools.allowlist",
       "category": "tools",
       "description": "A session's allowed_tools limits what the model is offered and what it can run, including after a restart.",
-      "steps": ["Create a session with allowed_tools", "Restart agentd", "Model is never offered other tools; a call to one is refused and nothing happens"],
+      "steps": [
+        "Create a session with allowed_tools",
+        "Restart agentd",
+        "Model is never offered other tools; a call to one is refused and nothing happens"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_AllowlistSurvivesRestart"]
+      "verified_by": [
+        "TestAgentd_AllowlistSurvivesRestart"
+      ]
     },
     {
       "id": "tools.result-paging",
       "category": "tools",
       "description": "Oversized tool results are truncated for the model, which can page through the rest with read_tool_result.",
-      "steps": ["Tool returns more than the page size", "Model sees a truncated result with a pointer", "read_tool_result returns the next page"],
+      "steps": [
+        "Tool returns more than the page size",
+        "Model sees a truncated result with a pointer",
+        "read_tool_result returns the next page"
+      ],
       "passes": false
     },
     {
       "id": "permissions.request.approve",
       "category": "permissions",
       "description": "A rank-2 tool call waits for the client's approval and then really runs.",
-      "steps": ["Model calls mcp_fs_write_file", "Client gets perm_request; file does not exist yet", "Client approves", "File exists with the content; model gets the result"],
+      "steps": [
+        "Model calls mcp_fs_write_file",
+        "Client gets perm_request; file does not exist yet",
+        "Client approves",
+        "File exists with the content; model gets the result"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_PermissionApproved"]
+      "verified_by": [
+        "TestAgentd_PermissionApproved"
+      ]
     },
     {
       "id": "permissions.request.deny",
       "category": "permissions",
       "description": "A denied rank-2 tool call never runs and the model is told it failed.",
-      "steps": ["Model calls mcp_fs_write_file", "Client denies", "No file on disk; tool_result is an error; model replies"],
+      "steps": [
+        "Model calls mcp_fs_write_file",
+        "Client denies",
+        "No file on disk; tool_result is an error; model replies"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_PermissionDenied"]
+      "verified_by": [
+        "TestAgentd_PermissionDenied"
+      ]
     },
     {
       "id": "permissions.mention",
       "category": "permissions",
       "description": "A rank-1 tool runs without asking and the client gets a perm_mention.",
-      "steps": ["Model calls a rank-1 tool", "No perm_request; one perm_mention; tool result succeeds"],
+      "steps": [
+        "Model calls a rank-1 tool",
+        "No perm_request; one perm_mention; tool result succeeds"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_PermissionMention"]
+      "verified_by": [
+        "TestAgentd_PermissionMention"
+      ]
     },
     {
       "id": "compaction.auto",
       "category": "compaction",
       "description": "Past the token threshold, agentd summarises older history with the model, sends a compaction event and keeps the summary.",
-      "steps": ["Model reports usage over the threshold", "A non-streaming summary request reaches the model with the old turns", "Client gets a compaction event", "History holds the summary instead of the old turns"],
+      "steps": [
+        "Model reports usage over the threshold",
+        "A non-streaming summary request reaches the model with the old turns",
+        "Client gets a compaction event",
+        "History holds the summary instead of the old turns"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_AutoCompaction"]
+      "verified_by": [
+        "TestAgentd_AutoCompaction"
+      ]
     },
     {
       "id": "compaction.summary-in-context",
       "category": "compaction",
       "description": "After compaction, the next model request includes the summary, so the model keeps what was compacted.",
-      "steps": ["Compact a session", "Send another message", "The model request contains the summary text"],
+      "steps": [
+        "Compact a session",
+        "Send another message",
+        "The model request contains the summary text"
+      ],
       "passes": false,
-      "verified_by": ["TestAgentd_AutoCompaction"],
+      "verified_by": [
+        "TestAgentd_AutoCompaction"
+      ],
       "notes": "Known bug: summary-role messages are dropped by the OpenAI and Anthropic clients' role switch. Checked by the 'summary reaches the model' subtest, skipped as a known bug."
     },
     {
       "id": "persistence.restart.file",
       "category": "persistence",
       "description": "With AGENTD_SESSION_DIR, sessions and their history survive an agentd restart and the next turn sends that history to the model.",
-      "steps": ["Have one exchange", "Restart agentd", "Session listed with its history", "Next model request contains the earlier turn"],
+      "steps": [
+        "Have one exchange",
+        "Restart agentd",
+        "Session listed with its history",
+        "Next model request contains the earlier turn"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_SessionSurvivesRestart"]
+      "verified_by": [
+        "TestAgentd_SessionSurvivesRestart"
+      ]
     },
     {
       "id": "persistence.restart.postgres",
       "category": "persistence",
       "description": "With AGENTD_DATABASE_URL, sessions, history and tool allowlists survive an agentd restart.",
-      "steps": ["Migrate a fresh database", "Same steps as the file-backed restart checks"],
+      "steps": [
+        "Migrate a fresh database",
+        "Same steps as the file-backed restart checks"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_SessionSurvivesRestart", "TestAgentd_AllowlistSurvivesRestart", "TestAgentd_NewSessionSurvivesRestart"],
+      "verified_by": [
+        "TestAgentd_SessionSurvivesRestart",
+        "TestAgentd_AllowlistSurvivesRestart",
+        "TestAgentd_NewSessionSurvivesRestart"
+      ],
       "notes": "Runs only when STOA_E2E_DATABASE_URL is set (the CI e2e job sets it)."
     },
     {
       "id": "persistence.new-session.file",
       "category": "persistence",
       "description": "A session created but not yet used still exists after a restart in file-backed mode.",
-      "steps": ["Create a session", "Restart agentd before sending anything", "Session is still listed"],
+      "steps": [
+        "Create a session",
+        "Restart agentd before sending anything",
+        "Session is still listed"
+      ],
       "passes": false,
-      "verified_by": ["TestAgentd_NewSessionSurvivesRestart"],
+      "verified_by": [
+        "TestAgentd_NewSessionSurvivesRestart"
+      ],
       "notes": "Known bug: file mode saves a session only after its first turn (Postgres mode saves on create)."
     },
     {
       "id": "sessions.branch-clear-delete",
       "category": "sessions",
       "description": "Branching copies history up to a point into a new session; clear empties a session; delete removes it.",
-      "steps": ["POST /sessions/:id/branch with branch_point", "POST /sessions/:id/clear", "DELETE /sessions/:id"],
+      "steps": [
+        "POST /sessions/:id/branch with branch_point",
+        "POST /sessions/:id/clear",
+        "DELETE /sessions/:id"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_BranchClearDelete"]
+      "verified_by": [
+        "TestAgentd_BranchClearDelete"
+      ]
     },
     {
       "id": "subagents.spawn",
       "category": "sub-agents",
       "description": "The model can spawn a sub-agent; its answer comes back to the parent, which runs another turn with it.",
-      "steps": ["Model calls spawn_agent", "agent_spawned event", "Child runs its own loop", "agent_completed event, then a second done with the parent's answer"],
+      "steps": [
+        "Model calls spawn_agent",
+        "agent_spawned event",
+        "Child runs its own loop",
+        "agent_completed event, then a second done with the parent's answer"
+      ],
       "passes": true,
-      "verified_by": ["TestAgentd_SubAgent"]
+      "verified_by": [
+        "TestAgentd_SubAgent"
+      ]
     },
     {
       "id": "subagents.message-cancel",
       "category": "sub-agents",
       "description": "The parent can message a waiting sub-agent and cancel a running one.",
-      "steps": ["Child calls wait_for_message", "Parent calls message_agent", "Parent calls cancel_agent on another child"],
+      "steps": [
+        "Child calls wait_for_message",
+        "Parent calls message_agent",
+        "Parent calls cancel_agent on another child"
+      ],
       "passes": false
     },
     {
       "id": "acp.runs",
       "category": "ACP",
       "description": "External callers can list published agents and create sync, async and streaming runs over /acp.",
-      "steps": ["Publish an agent", "POST /acp/runs in each mode", "Poll and resume with a permission response"],
+      "steps": [
+        "Publish an agent",
+        "POST /acp/runs in each mode",
+        "Poll and resume with a permission response"
+      ],
       "passes": false
     },
     {
       "id": "auth.agentd-tokens",
       "category": "auth",
       "description": "With authd configured, agentd rejects missing or invalid tokens and scopes sessions to their owner.",
-      "steps": ["Run authd and agentd", "Requests without a token get 401", "User A cannot see or open user B's session"],
-      "passes": false
+      "steps": [
+        "Run authd and agentd with AGENTD_AUTHD_URL",
+        "Requests without a token get 401",
+        "Users only see and open their own sessions, also after a restart"
+      ],
+      "passes": true,
+      "verified_by": [
+        "TestFullStack_LoginAndChat"
+      ]
     },
     {
       "id": "auth.llm-key-reattach",
       "category": "auth",
       "description": "The per-user LLM key sent by webd on each WebSocket connect is used for that session's model calls, including after a restart.",
-      "steps": ["Connect with X-Stoa-LLM-Key as the session owner", "The model request carries that key", "Restart and reconnect; the key is used again"],
-      "passes": false
+      "steps": [
+        "Connect with X-Stoa-LLM-Key as the session owner",
+        "The model request carries that key",
+        "Restart and reconnect; the key is used again"
+      ],
+      "passes": true,
+      "verified_by": [
+        "TestFullStack_LoginAndChat"
+      ],
+      "notes": "Checked through webd with apikeyd provisioning the key at login: the model request carries the user's key, and again after an agentd restart."
+    },
+    {
+      "id": "web.login-and-chat-api",
+      "category": "web",
+      "description": "Through webd's API, a user signs in with a username and password (local-idp via authd), creates a session, chats over the WebSocket proxy, and logs out; other users and signed-out clients are refused.",
+      "steps": [
+        "Run local-idp, apikeyd, authd, agentd and webd",
+        "Submit the local-idp login form; webd sets the session, CSRF and inference-key cookies",
+        "Create a session with the CSRF header (refused without it) and chat over /ws/:id",
+        "A second user can't list, read, delete or chat in it",
+        "After logout /api/me is 401"
+      ],
+      "passes": true,
+      "verified_by": [
+        "TestFullStack_LoginAndChat"
+      ],
+      "notes": "Needs STOA_E2E_DATABASE_URL (set in CI)."
     },
     {
       "id": "web.login-and-chat",
       "category": "web",
-      "description": "A user logs in through webd and chats in the Svelte UI.",
-      "steps": ["Run authd, local-idp, agentd and webd", "Log in through the browser flow", "Send a message in the UI and see the streamed reply"],
-      "passes": false
+      "description": "A user logs in through webd and chats in the Svelte UI in a real browser.",
+      "steps": [
+        "Run authd, local-idp, agentd and webd",
+        "Log in through the browser flow",
+        "Send a message in the UI and see the streamed reply"
+      ],
+      "passes": false,
+      "notes": "The server side of this flow (login through local-idp and authd, CSRF, session API, WebSocket proxy) is covered by web.login-and-chat-api; the UI itself is not tested end to end."
     },
     {
       "id": "web.decision-graphs",
       "category": "web",
       "description": "Decision graphs can be built, saved to the server and run step by step from the web UI.",
-      "steps": ["Open Decision graphs", "Build and save a graph", "Run it against a decision model"],
+      "steps": [
+        "Open Decision graphs",
+        "Build and save a graph",
+        "Run it against a decision model"
+      ],
       "passes": false
     },
     {
       "id": "tui.remote",
       "category": "TUI",
       "description": "The chat TUI in remote mode talks to agentd and shows streamed replies, tool calls and permission prompts.",
-      "steps": ["Run chat with AGENT_ADDRESS", "Send a message", "Approve a permission prompt"],
+      "steps": [
+        "Run chat with AGENT_ADDRESS",
+        "Send a message",
+        "Approve a permission prompt"
+      ],
       "passes": false
     },
     {
       "id": "gateway.chat",
       "category": "inference gateway",
       "description": "inference-gateway authenticates a stoa-infgw_ key, routes chat completions to an upstream and records usage.",
-      "steps": ["Run apikeyd and inference-gateway against a fake upstream", "Call /v1/chat/completions with a key", "Response streams; usage is recorded; a revoked key is refused"],
+      "steps": [
+        "Run apikeyd and inference-gateway against a fake upstream",
+        "Call /v1/chat/completions with a key",
+        "Response streams; usage is recorded; a revoked key is refused"
+      ],
       "passes": false
     },
     {
       "id": "speech.transcribe-and-speak",
       "category": "speech",
       "description": "Audio attachments become transcripts and replies can be spoken through the gateway's audio endpoints.",
-      "steps": ["Upload audio", "Transcript lands in the message", "/speech/audio returns audio"],
+      "steps": [
+        "Upload audio",
+        "Transcript lands in the message",
+        "/speech/audio returns audio"
+      ],
       "passes": false
     },
     {
       "id": "voice.realtime",
       "category": "voice",
       "description": "Voice mode streams microphone audio to a realtime model and plays the reply.",
-      "steps": ["Open /realtime", "Send audio frames", "Receive transcript and audio deltas"],
+      "steps": [
+        "Open /realtime",
+        "Send audio frames",
+        "Receive transcript and audio deltas"
+      ],
       "passes": false
     },
     {
       "id": "bridges.chat-platforms",
       "category": "bridges",
       "description": "The Zulip, Slack, Discord, Matrix and CLI bridges relay messages between a chat platform and agentd sessions.",
-      "steps": ["Run a bridge against a fake platform", "A platform message creates a session turn", "The reply is posted back"],
+      "steps": [
+        "Run a bridge against a fake platform",
+        "A platform message creates a session turn",
+        "The reply is posted back"
+      ],
       "passes": false
     }
   ]

@@ -6,6 +6,10 @@ OpenAI-compatible model server. They drive sessions over the same HTTP and
 WebSocket API that webd, the TUI and the bridges use, and check what the
 client sees, what reaches the model, and what happens on disk.
 
+`fullstack_test.go` goes further: it runs local-idp, apikeyd, authd, agentd
+and webd together and drives them like a browser, from the username and
+password form through chat to logout.
+
 No API keys or network access are needed.
 
 ```sh
@@ -24,9 +28,9 @@ one exception is `features_test.go`, which has no tag and checks
 
 | Variable | Effect |
 |---|---|
-| `STOA_E2E_DATABASE_URL` | Admin URL of a Postgres server. Each Postgres test creates, migrates and drops its own database. Unset: Postgres variants skip. |
+| `STOA_E2E_DATABASE_URL` | Admin URL of a Postgres server. Each Postgres test creates, migrates and drops its own database. Unset: Postgres variants and the full-stack test skip. |
 | `STOA_E2E_KNOWN_BUGS=1` | Run checks marked with `knownBug(...)` instead of skipping them. |
-| `STOA_E2E_BIN` | Directory with prebuilt `agentd`, `auth-admin`, `mcp-time` and `mcp-filesystem`. Unset: `TestMain` builds them into a temp dir. |
+| `STOA_E2E_BIN` | Directory with prebuilt `agentd`, `auth-admin`, `mcp-time`, `mcp-filesystem`, `authd`, `local-idp`, `apikeyd` and `webd`. Unset: `TestMain` builds them into a temp dir. |
 
 agentd's log is printed when a test fails.
 
