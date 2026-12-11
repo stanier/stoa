@@ -206,6 +206,12 @@
       if (!res.ok) return
       const raw = await res.json()
       if (!Array.isArray(raw)) return
+      // Tool call inputs live on the assistant message that made the calls;
+      // index them by id so each tool result can show its parameters.
+      const callParams = new Map()
+      for (const m of raw) {
+        for (const c of m.tool_calls ?? []) callParams.set(c.id, c.input ?? null)
+      }
       messages = raw.flatMap(m => {
         switch (m.Role) {
           case 'user': {
@@ -223,6 +229,9 @@
             return [{ kind: 'user', content: text, attachments }]
           }
           case 'assistant': {
+            // A message that only made tool calls has no text to show; the
+            // calls appear as the tool results that follow it.
+            if (!m.Content && !m.Thinking && m.tool_calls?.length) return []
             return [{ kind: 'assistant', content: m.Content, thinking: m.Thinking ?? '', streaming: false,
               timestamp: m.CreatedAt ?? null, tokens: m.OutputTokens ?? null }]
           }
@@ -231,7 +240,7 @@
               kind:      'tool',
               toolName:  m.ToolName,
               toolUseId: m.ToolUseID,
-              params:    null,
+              params:    callParams.get(m.ToolUseID) ?? null,
               result:    m.Content,
               isError:   !m.ToolSuccess,
               pending:   false,
