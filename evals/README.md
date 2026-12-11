@@ -50,7 +50,7 @@ id: date-difference            # defaults to the file name
 description: Why this task exists, in a sentence.
 tags: [tools, time]            # pick tasks with -tags tools,time
 persona: default               # optional; -persona sets the default
-allowed_tools: ["current_*"]   # optional; restricts the session's tools
+allowed_tools: ["list_tools", "mcp_time_*"]  # optional; restricts the tools
 turns:
   - prompt: How many days are there from 2026-01-15 to 2026-03-01?
     wait_for_agents: false     # see below
@@ -58,15 +58,19 @@ turns:
       final_contains: ["45"]         # case-insensitive
       final_not_contains: ["sorry"]
       final_matches: ['\b45\b']      # Go regular expressions
-      tools_called: ["date_*"]       # each must be called at least once
-      tools_not_called: ["list_*"]   # use ["*"] for no tools at all
+      tools_called: ["*date_diff"]   # each must be called at least once
+      tools_not_called: ["*shell*"]  # use ["*"] for no tools at all
       max_tool_calls: 3
       no_tool_errors: true
       max_output_tokens: 500
 ```
 
-Tool names match as globs. All the turns of a trial run in one fresh session,
-and a trial passes only if every turn's checks hold.
+Tool names match as globs. Tools from MCP servers are named
+`mcp_<server>_<tool>`, so the time server's `current_time` is
+`mcp_time_current_time`; `*current_time` matches it.
+
+All the turns of a trial run in one fresh session, and a trial passes only if
+every turn's checks hold.
 
 A turn normally ends at the agent's first reply. Set `wait_for_agents: true` on
 a turn that spawns sub-agents (or messages or cancels one) to keep it open until

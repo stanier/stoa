@@ -6,7 +6,7 @@ tags: [tools, time]
 turns:
   - prompt: What time is it right now in Tokyo and in Lima? One short line for each city.
     expect:
-      tools_called: ["current_time"]
+      tools_called: ["*current_time"]
       final_contains: ["Tokyo", "Lima"]
       max_tool_calls: 4
       no_tool_errors: true
