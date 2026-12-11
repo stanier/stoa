@@ -319,3 +319,25 @@ func TestSessionLLMContext_PublishedAgentNarrowedBySession(t *testing.T) {
 	}
 	assertRestrictedAndLocked(t, s2, sess, shellTool)
 }
+
+// A session that was created but not used yet must survive a restart too.
+// Before, the file was first written after the first turn.
+func TestRestoreFromFile_UnusedSessionSurvives(t *testing.T) {
+	dir := t.TempDir()
+
+	s, _, _ := newAllowlistServer(t)
+	s.cfg.Agentd.SessionDir = dir
+	create := httptest.NewRequest(http.MethodPost, "/sessions", strings.NewReader(`{"source":"web"}`))
+	orig := createViaHandler(t, s, asUser(create, "u1"))
+
+	s2, _, _ := newAllowlistServer(t)
+	s2.cfg.Agentd.SessionDir = dir
+	s2.loadPersistedSessions()
+	sess := s2.sessions[orig.id]
+	if sess == nil {
+		t.Fatal("unused session not restored")
+	}
+	if sess.userID != "u1" || sess.source != "web" {
+		t.Errorf("restored owner=%q source=%q", sess.userID, sess.source)
+	}
+}

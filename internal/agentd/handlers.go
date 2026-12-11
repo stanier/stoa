@@ -68,6 +68,13 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	s.sessions[sessionID] = sess
 	s.mu.Unlock()
 
+	// Without a database, write the session file now. Otherwise the first
+	// save is after the first turn, and a session that is created but not yet
+	// used is gone after a restart.
+	if s.agentDB == nil {
+		s.persistSession(sess)
+	}
+
 	// Persist to DB if configured.
 	if s.agentDB != nil {
 		if err := s.agentDB.CreateSession(r.Context(), sessionID, req.UserID, req.Persona, req.Source,
