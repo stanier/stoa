@@ -94,7 +94,7 @@ dist-mcp-all: $(addprefix dist-,$(MCP_SERVERS)) ## Build all MCP server binaries
 
 ##@ Utility
 
-.PHONY: init-data-dirs clean test deps install fmt lint upx upx-all list-binaries help
+.PHONY: init-data-dirs clean test e2e e2e-known-bugs deps install fmt lint upx upx-all list-binaries help
 
 init-data-dirs: ## Create runtime data directories and seed default squid config
 	mkdir -p data/squid data/logs data/traces data/sessions
@@ -108,6 +108,12 @@ clean: ## Remove build artifacts
 
 test: ## Run tests
 	$(GO) test ./...
+
+e2e: ## Run end-to-end tests: real agentd + MCP servers against a scripted fake model (see e2e/README.md)
+	$(GO) test -tags e2e -count=1 ./e2e/...
+
+e2e-known-bugs: ## Run the e2e checks that are skipped as known bugs (expected to fail until fixed)
+	STOA_E2E_KNOWN_BUGS=1 $(GO) test -tags e2e -count=1 -run '$(or $(RUN),.)' ./e2e/...
 
 deps: ## Download and tidy dependencies
 	go mod download
