@@ -322,3 +322,20 @@ func workFromDB(id string, row *agentdb.SessionWork) *storedWork {
 	}
 	return w
 }
+
+// compactBetweenSteps runs auto-compaction between two LLM calls of one turn.
+// Compaction otherwise only runs when a turn ends, so a turn with a large
+// step budget could outgrow the context window before it got there. The size
+// of the next call is the last call's input and output plus the new tool
+// result. With no token count from the provider, maybeAutoCompact estimates
+// from the history instead.
+func (s *Server) compactBetweenSteps(ctx context.Context, sess *Session, lastInput, lastOutput int, toolResult string, sendEvent func(agentproto.Event)) {
+	if !s.cfg.Compaction.Enabled {
+		return
+	}
+	tokens := 0
+	if lastInput > 0 {
+		tokens = lastInput + lastOutput + len(toolResult)/4
+	}
+	s.maybeAutoCompact(ctx, sess, tokens, sendEvent)
+}
