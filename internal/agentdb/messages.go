@@ -38,6 +38,33 @@ func (d *DB) InsertMessages(ctx context.Context, sessionID string, msgs []chat.M
 	return br.Close()
 }
 
+// ReplaceMessages replaces a session's stored history with msgs (seq 0..n-1),
+// for when compaction rewrote the history. The delete and the inserts go in
+// one batch, which Postgres runs as one implicit transaction, so a failure
+// leaves the old history in place.
+func (d *DB) ReplaceMessages(ctx context.Context, sessionID string, msgs []chat.Message) error {
+	batch := &pgx.Batch{}
+	batch.Queue(`DELETE FROM agentd_messages WHERE session_id=$1`, sessionID)
+	for i, m := range msgs {
+		batch.Queue(`
+		INSERT INTO agentd_messages
+		  (session_id, seq, role, content, thinking, tool_name, tool_use_id, tool_success)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+			sessionID, i,
+			string(m.Role), m.Content, m.Thinking,
+			m.ToolName, m.ToolUseID, m.ToolSuccess,
+		)
+	}
+	br := d.pool.SendBatch(ctx, batch)
+	defer br.Close()
+	for i := 0; i < batch.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("agentdb: replace messages (item %d): %w", i, err)
+		}
+	}
+	return br.Close()
+}
+
 // GetMessages returns all non-system messages for a session in seq order.
 func (d *DB) GetMessages(ctx context.Context, sessionID string) ([]chat.Message, error) {
 	const q = `
