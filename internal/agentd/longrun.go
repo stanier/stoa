@@ -26,6 +26,19 @@ const (
 	compactedManualMarker = chat.CompactedManualNotice
 )
 
+// compactionDetails describes a compaction for clients: the message counts
+// and the summary text (not the display markers).
+func compactionDetails(before, after []chat.Message) *agentproto.CompactionEvent {
+	ev := &agentproto.CompactionEvent{MessagesBefore: len(before), MessagesAfter: len(after)}
+	for _, m := range after {
+		if m.Role == chat.RoleSummary && !chat.IsCompactionNotice(m) {
+			ev.Summary = m.Content
+			break
+		}
+	}
+	return ev
+}
+
 // stepBudget returns how many LLM calls one turn of sess may make: the
 // session's own max_steps, else its persona's, else agentd.max_steps, else
 // config.DefaultAgentdMaxSteps, capped at agentd.max_steps_limit.
