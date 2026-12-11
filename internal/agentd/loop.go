@@ -430,8 +430,14 @@ func executeToolCall(
 	}
 
 	// Pre-tool-use hooks may block the call or rewrite its arguments.
-	if blocked, ok := gateToolCall(ctx, s, sess, toolUse, tool); !ok {
-		return blocked, true, nil
+	if forModel, forUI, ok := gateToolCall(ctx, s, sess, toolUse, tool); !ok {
+		sess.mu.Lock()
+		sess.messages = append(sess.messages, chat.Message{
+			Role:    "user",
+			Content: fmt.Sprintf("[Tool error for %s]: %s", toolUse.Name, forModel),
+		})
+		sess.mu.Unlock()
+		return forUI, true, nil
 	}
 
 	// Execute the tool.
@@ -449,7 +455,7 @@ func executeToolCall(
 		sess.mu.Lock()
 		sess.messages = append(sess.messages, chat.Message{
 			Role:    "user",
-			Content: s.presentToolError(toolUse.Name, tool, result.Error),
+			Content: fmt.Sprintf("[Tool error for %s]: %s\nReview your parameters and try again.", toolUse.Name, s.toolErrorForModel(toolUse.Name, tool, result.Error)),
 		})
 		sess.mu.Unlock()
 
@@ -469,7 +475,7 @@ func executeToolCall(
 	sess.mu.Lock()
 	sess.messages = append(sess.messages, chat.Message{
 		Role:    "user",
-		Content: forModel,
+		Content: fmt.Sprintf("[Tool result for %s]: %s", toolUse.Name, forModel),
 	})
 	sess.mu.Unlock()
 

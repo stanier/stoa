@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/config"
 	"github.com/stanier/stoa/internal/llm"
 	"github.com/stanier/stoa/internal/logging"
@@ -332,25 +331,19 @@ func isJSONObject(raw json.RawMessage) bool {
 
 // gateToolCall runs PreToolUse hooks for a resolved, allowlisted tool call.
 // When the call may run, it returns ok=true and toolUse.Parameters holds the
-// arguments to run with (possibly rewritten). When a hook denies it, the
-// denial is appended to the session history for the model and gateToolCall
-// returns the text for the UI event with ok=false.
-func gateToolCall(ctx context.Context, s *Server, sess *Session, toolUse *llm.ToolUse, tool skills.Tool) (string, bool) {
+// arguments to run with (possibly rewritten). When a hook denies it, it
+// returns ok=false with the text for the model's history and for the UI; the
+// caller records the denial in history the same way as any tool error.
+func gateToolCall(ctx context.Context, s *Server, sess *Session, toolUse *llm.ToolUse, tool skills.Tool) (forModel, forUI string, ok bool) {
 	args, denied, reason := s.runPreToolUse(ctx, sess, toolUse, tool)
 	if !denied {
 		toolUse.Parameters = args
-		return "", true
+		return "", "", true
 	}
 	s.metrics.toolCallsTotal.WithLabelValues(toolUse.Name, "blocked").Inc()
-	msg := fmt.Sprintf("This call did not run: a policy hook blocked it. Reason: %s\n"+
+	forModel = fmt.Sprintf("This call did not run: a policy hook blocked it. Reason: %s\n"+
 		"Do not retry the same call. Change your approach, or tell the user what was blocked.", reason)
-	sess.mu.Lock()
-	sess.messages = append(sess.messages, chat.Message{
-		Role:    "user",
-		Content: fmt.Sprintf("[Tool error for %s]: %s", toolUse.Name, msg),
-	})
-	sess.mu.Unlock()
-	return "BLOCKED: " + reason, false
+	return forModel, "BLOCKED: " + reason, false
 }
 
 // --- untrusted output ---
@@ -361,27 +354,25 @@ func (s *Server) toolOutputPolicy() *tooltrust.Policy {
 	return s.toolTrust
 }
 
-// presentToolResult pages a successful tool result and returns the text for
-// the UI and hooks (unwrapped) and the history message for the model, which
-// wraps the result when the tool is untrusted. The paging notice stays outside
-// the wrapper so the model can follow it.
+// presentToolResult pages a successful tool result. It returns the text for
+// the UI and hooks (plain) and the text for the model's history, which wraps
+// the result when the tool is untrusted. The paging notice stays outside the
+// wrapper so the model can follow it. Neither includes the "[Tool result for
+// X]:" prefix.
 func (s *Server) presentToolResult(sess *Session, toolName string, tool skills.Tool, content string) (display, forModel string) {
 	display = maybePageResult(sess, toolName, content)
-	policy := s.toolOutputPolicy()
-	server := toolServerName(tool)
-	if !policy.Untrusted(toolName, server) {
-		return display, fmt.Sprintf("[Tool result for %s]: %s", toolName, display)
+	if !s.toolOutputPolicy().Untrusted(toolName, toolServerName(tool)) {
+		return display, display
 	}
 	notice, body := splitPageNotice(display)
-	return display, fmt.Sprintf("[Tool result for %s]: %s%s", toolName, notice, tooltrust.Wrap(toolName, body))
+	return display, notice + tooltrust.Wrap(toolName, body)
 }
 
-// presentToolError formats a tool-level error (Success=false) for the model.
-// Error text from an untrusted tool can carry outside content (an HTTP error
-// body, a file name), so it is wrapped the same way.
-func (s *Server) presentToolError(toolName string, tool skills.Tool, errText string) string {
-	body := s.toolOutputPolicy().Format(toolName, toolServerName(tool), errText)
-	return fmt.Sprintf("[Tool error for %s]: %s\nReview your parameters and try again.", toolName, body)
+// toolErrorForModel returns a tool-level error (Success=false) as the model
+// should see it. Error text from an untrusted tool can carry outside content
+// (an HTTP error body, a file name), so it is wrapped the same way.
+func (s *Server) toolErrorForModel(toolName string, tool skills.Tool, errText string) string {
+	return s.toolOutputPolicy().Format(toolName, toolServerName(tool), errText)
 }
 
 // formatSubAgentResult formats a finished sub-agent's result for the parent's
