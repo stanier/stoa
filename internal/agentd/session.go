@@ -74,6 +74,14 @@ type Session struct {
 	// turn is running can't start a second loop on the same history.
 	turnSem chan struct{}
 
+	// refs counts requests and connections using the session (see
+	// acquireSession); lastUsed is when the last of them ended. evicted is set
+	// when the idle sweep drops the session from memory, so a holder that sees
+	// it looks the session up again instead of using a stale copy.
+	refs     int
+	lastUsed time.Time
+	evicted  bool
+
 	// persistMu serialises persistSession for this session, so a rewrite and an
 	// append (or two session-file writes) never interleave.
 	persistMu sync.Mutex

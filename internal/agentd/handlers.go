@@ -161,6 +161,9 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request, ses
 		src := existing.source
 		existing.mu.Unlock()
 		s.metrics.activeSessions.WithLabelValues(src).Dec()
+		if existing.tracer != nil {
+			_ = existing.tracer.Close() // one open file per deleted session otherwise
+		}
 	}
 
 	// Remove from DB even if not in memory (may have been evicted).

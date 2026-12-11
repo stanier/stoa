@@ -396,12 +396,15 @@ func (c *LocalClient) Close() error { return nil }
 
 // lookupSession retrieves a session by ID from the server's in-memory map.
 func (c *LocalClient) lookupSession(sessionID string) (*Session, error) {
-	c.srv.mu.RLock()
-	sess, ok := c.srv.sessions[sessionID]
-	c.srv.mu.RUnlock()
-	if !ok {
+	// With Postgres, sessions load on first use rather than at start-up.
+	sess, err := c.srv.acquireSession(context.Background(), sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("local: session %s: %w", sessionID, err)
+	}
+	if sess == nil {
 		return nil, fmt.Errorf("local: session %s not found", sessionID)
 	}
+	sess.release()
 	return sess, nil
 }
 

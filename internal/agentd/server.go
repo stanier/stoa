@@ -437,6 +437,7 @@ func (s *Server) loadSessionFromDB(ctx context.Context, sessionID string) (*Sess
 	}
 
 	sess := s.rebuildSession(ctx, storedFromDB(ds, msgs))
+	sess.lastUsed = time.Now() // fresh in memory; not idle since its creation date
 
 	// Write lock: a concurrent goroutine may have already recovered the same
 	// session. Prefer the existing entry to avoid duplicating state.
@@ -511,25 +512,20 @@ func (s *Server) handleSessionSubroute(w http.ResponseWriter, r *http.Request) {
 	sessionID := rest[:slash]
 	suffix := rest[slash+1:] // "ws"
 
-	s.mu.RLock()
-	sess, ok := s.sessions[sessionID]
-	s.mu.RUnlock()
-
-	if !ok {
-		if s.agentDB != nil {
-			var err error
-			sess, err = s.loadSessionFromDB(r.Context(), sessionID)
-			if err != nil {
-				logging.Errorf("agentd: session recovery for %s: %v", sessionID, err)
-				http.Error(w, "session recovery failed", http.StatusInternalServerError)
-				return
-			}
-		}
-		if sess == nil {
-			http.Error(w, "session not found", http.StatusNotFound)
-			return
-		}
+	// Loads the session from Postgres when it isn't in memory, and holds it
+	// for the whole request (a WebSocket's whole life) so the idle sweep
+	// leaves it alone.
+	sess, err := s.acquireSession(r.Context(), sessionID)
+	if err != nil {
+		logging.Errorf("agentd: session recovery for %s: %v", sessionID, err)
+		http.Error(w, "session recovery failed", http.StatusInternalServerError)
+		return
 	}
+	if sess == nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	defer sess.release()
 
 	// Ownership check: non-service users may only access their own sessions.
 	// Unowned (legacy) sessions are service-only.

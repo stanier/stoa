@@ -196,6 +196,8 @@ Durably stores sessions and message history so conversations survive restarts.
 | Filesystem | `AGENTD_SESSION_DIR`: one JSON file per session |
 | Postgres | `AGENTD_DATABASE_URL`: `sessions` + `messages` tables; incremental writes per turn |
 
+With Postgres, a session unused for `AGENTD_IDLE_SESSION_TTL` (default `1h`, negative to disable) is dropped from memory and loaded again on next use. Compaction, clear and restore replace the stored history as a whole.
+
 ---
 
 ## 2. Component Dependency Map

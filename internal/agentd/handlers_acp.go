@@ -231,6 +231,10 @@ func (s *Server) handleACPCreateRun(w http.ResponseWriter, r *http.Request) {
 
 // runACPSync runs the agentic loop synchronously and populates run.Output.
 func (s *Server) runACPSync(ctx context.Context, run *ACPRun, sess *Session, content string) {
+	// Hold the session for the run so the idle sweep leaves it in memory.
+	if sess.acquire() {
+		defer sess.release()
+	}
 	var output []acpMessage
 
 	sendEvent := func(ev agentproto.Event) {
@@ -303,6 +307,9 @@ func (s *Server) runACPStream(ctx context.Context, w http.ResponseWriter, run *A
 	}
 	doneCh := make(chan result, 1)
 	go func() {
+		if sess.acquire() { // keep it in memory for the run
+			defer sess.release()
+		}
 		_, _, _, _, err := handleMessage(s, sess, content, nil, sendEvent)
 		doneCh <- result{err: err}
 	}()
@@ -406,12 +413,12 @@ func translateEventToSSE(ev agentproto.Event) (string, string) {
 // It returns (nil, true) when there is no such session (a new one is created)
 // and (nil, false) when the session exists but belongs to someone else.
 func (s *Server) acpSessionForCaller(ctx context.Context, sessionID string) (*Session, bool) {
-	s.mu.RLock()
-	sess := s.sessions[sessionID]
-	s.mu.RUnlock()
-	if sess == nil {
+	// Load it from Postgres if the idle sweep dropped it from memory.
+	sess, err := s.acquireSession(ctx, sessionID)
+	if err != nil || sess == nil {
 		return nil, true
 	}
+	sess.release()
 	sess.mu.Lock()
 	owner := sess.userID
 	sess.mu.Unlock()
@@ -537,13 +544,12 @@ func (s *Server) handleACPSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.RLock()
-	sess, ok := s.sessions[sessionID]
-	s.mu.RUnlock()
-	if !ok {
+	sess, err := s.acquireSession(r.Context(), sessionID)
+	if err != nil || sess == nil {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
+	defer sess.release()
 
 	sess.mu.Lock()
 	owner := sess.userID
