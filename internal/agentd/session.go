@@ -136,6 +136,11 @@ type Session struct {
 	// next LLM call carries a hand-off note.
 	compactedSinceCall bool
 
+	// toolResultsCleared is how many of the oldest tool results are sent to
+	// the model cleared (see toolclear.go). It only grows until the history
+	// is replaced.
+	toolResultsCleared int
+
 	mu sync.Mutex
 }
 

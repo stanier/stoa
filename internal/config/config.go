@@ -186,6 +186,30 @@ type AgentdConfig struct {
 	// DisableTaskList turns off the built-in task_list tool and the task list
 	// reminder that agentd shows the model on every call.
 	DisableTaskList bool `mapstructure:"disable_task_list"`
+
+	// ClearToolResults hides old tool results from the model once a
+	// conversation grows large. Off unless TriggerTokens is set.
+	ClearToolResults ClearToolResultsConfig `mapstructure:"clear_tool_results"`
+}
+
+// ClearToolResultsConfig controls tool-result clearing, a lighter step than
+// compaction: when the history sent to the model passes TriggerTokens, agentd
+// replaces the oldest tool results with a short placeholder in what it sends,
+// keeping the newest Keep results whole. The stored history is not changed.
+// Each time it clears, it clears at least ClearAtLeast tokens, so the cleared
+// part of the history changes rarely and prompt caching keeps working.
+type ClearToolResultsConfig struct {
+	// TriggerTokens is the estimated history size, in tokens, above which old
+	// tool results are cleared. 0 turns clearing off.
+	TriggerTokens int `mapstructure:"trigger_tokens"`
+	// Keep is how many of the newest tool results are always sent whole.
+	// 0 means DefaultClearToolResultsKeep.
+	Keep int `mapstructure:"keep"`
+	// ClearAtLeast is the fewest tokens one clearing step removes; a step
+	// that can't clear this many waits. 0 means DefaultClearToolResultsAtLeast.
+	ClearAtLeast int `mapstructure:"clear_at_least"`
+	// ExcludeTools lists tools whose results are never cleared.
+	ExcludeTools []string `mapstructure:"exclude_tools"`
 }
 
 // TitlingConfig controls automatic conversation title generation.
@@ -551,6 +575,10 @@ const (
 	DefaultAgentdMaxSteps      = 10
 	DefaultAgentdMaxStepsLimit = 200
 	DefaultAgentdTurnTimeout   = 5 * time.Minute
+
+	// agentd.clear_tool_results defaults
+	DefaultClearToolResultsKeep    = 3
+	DefaultClearToolResultsAtLeast = 5000
 )
 
 // Load loads configuration from file and environment variables

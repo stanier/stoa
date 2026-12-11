@@ -70,6 +70,28 @@ The first call after a compaction also gets a hand-off in the
 `<session-state>` note: the conversation was just compacted, and the task list
 is authoritative over the summary.
 
+## Clearing old tool results
+
+Most of a long session's history is old tool output the model has already
+acted on. With `agentd.clear_tool_results.trigger_tokens` set, agentd replaces
+the oldest successful tool results with their first line or so and a note
+("cleared to save context, call the tool again if you need it") in what it
+sends, once the history passes that many estimated tokens. The newest `keep`
+results (default 3) and every error are always sent whole, and the stored
+history keeps everything, so restore, the UI and compaction are unaffected.
+
+The cleared part only grows, by at least `clear_at_least` tokens (default
+5000) at a time; a step that can't clear that many waits. So the start of the
+history stays the same between steps and prompt caching keeps working.
+`exclude_tools` lists tools whose results are never cleared. Compaction,
+`/clear` and restore start clearing over. This mirrors the tool-result
+clearing in Anthropic's
+[context editing](https://platform.claude.com/docs/en/build-with-claude/context-editing)
+(same `trigger`, `keep`, `clear_at_least` and `exclude_tools` ideas, done in
+agentd so it works with every provider), as recommended in
+[Effective context engineering for AI agents](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents).
+It is off by default.
+
 ## Trying it
 
 - In a test, use a fake `llm.Client` that always returns a tool call (see
