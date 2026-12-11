@@ -82,8 +82,15 @@ func (t *SpawnAgentTool) Name() string { return "spawn_agent" }
 
 func (t *SpawnAgentTool) Description() string {
 	return "Spawn an async sub-agent to work on a task. Returns immediately with {agent_id}. " +
-		"The agent runs concurrently and its result will be delivered as a user message when complete."
+		"The agent runs concurrently and its result will be delivered as a user message when complete, " +
+		"so there is no need to poll for it. The agent sees none of this conversation, only its task."
 }
+
+// spawnTaskDescription asks for a self-contained brief, since the sub-agent
+// starts with nothing but its task.
+const spawnTaskDescription = "The sub-agent's whole brief: it sees nothing else of this conversation. " +
+	"Say what to do and why, give the facts and file names it needs, say where its job ends, " +
+	"and say what to report back (for example, a short list of findings with sources)."
 
 func (t *SpawnAgentTool) Schema() skills.ToolSchema {
 	return skills.ToolSchema{
@@ -91,7 +98,7 @@ func (t *SpawnAgentTool) Schema() skills.ToolSchema {
 		Properties: map[string]interface{}{
 			"task": map[string]interface{}{
 				"type":        "string",
-				"description": "The task description for the sub-agent to work on",
+				"description": spawnTaskDescription,
 			},
 			"persona": map[string]interface{}{
 				"type":        "string",
@@ -133,7 +140,11 @@ func (t *SpawnAgentTool) Execute(ctx context.Context, params json.RawMessage) (s
 		"agent_id": agentID,
 		"status":   "running",
 	})
-	content := string(resultJSON) + "\nIMPORTANT: You MUST now call list_agents to check the agent's status. Do not call spawn_agent again until you have done so."
+	// The result comes back on its own (see agentResultForwarder), so the
+	// model is told not to poll; an earlier "you MUST call list_agents" nudge
+	// made it spend turns polling instead of finishing its own work.
+	content := string(resultJSON) + "\nThe agent's result will be added to this conversation when it finishes. " +
+		"Carry on with other work or end your turn; list_agents shows its status if you need it."
 	return skills.ToolResult{Success: true, Content: content}, nil
 }
 
@@ -176,7 +187,9 @@ func spawnSubAgentInSession(s *Server, sess *Session, persona, task string) stri
 	}
 	taskMsg := fmt.Sprintf(
 		"You are operating as a sub-agent (ID: %s, persona: %s).\n\nYour task:\n\n%s\n\n"+
-			"Note: If you need input from the parent agent, use the wait_for_message tool.",
+			"Note: If you need input from the parent agent, use the wait_for_message tool.\n\n"+
+			"Only your final message is passed back to the parent agent, so end with a concise report "+
+			"of what you found or did and anything the parent needs to act on. Leave out your working.",
 		agentID, persona, task,
 	)
 	childMessages = append(childMessages, chat.NewUserMessage(taskMsg))
@@ -215,14 +228,22 @@ func spawnSubAgentInSession(s *Server, sess *Session, persona, task string) stri
 			result.content = err.Error()
 			result.isError = true
 		} else {
-			result.content = finalContent
+			// A long report would sit in the parent's history in full for the
+			// rest of the session; page it like any other large tool result.
+			result.content = maybePageResult(sess, "spawn_agent", finalContent)
 		}
 
+		queued := false
 		select {
 		case parentResultQueue <- result:
+			queued = true
 		default:
-			logging.Warnf("agentd: resultQueue full, dropping result for agent %s", agentID)
+			logging.Warnf("agentd: resultQueue full; agent %s's result is kept for list_agents", agentID)
 		}
+		sess.mu.Lock()
+		sa.result = result.content
+		sa.resultQueued = queued
+		sess.mu.Unlock()
 	}()
 
 	return agentID
@@ -332,17 +353,24 @@ func (t *ListAgentsTool) Execute(_ context.Context, _ json.RawMessage) (skills.T
 		Task    string `json:"task"`
 		Persona string `json:"persona"`
 		Status  string `json:"status"`
+		// Result is set only for a finished agent whose result could not be
+		// added to the conversation, so it is never lost.
+		Result string `json:"result,omitempty"`
 	}
 
 	t.sess.mu.Lock()
 	agents := make([]agentInfo, 0, len(t.sess.subAgents))
 	for _, sa := range t.sess.subAgents {
-		agents = append(agents, agentInfo{
+		info := agentInfo{
 			AgentID: sa.id,
 			Task:    sa.task,
 			Persona: sa.persona,
 			Status:  string(sa.status),
-		})
+		}
+		if !sa.resultQueued {
+			info.Result = sa.result
+		}
+		agents = append(agents, info)
 	}
 	t.sess.mu.Unlock()
 

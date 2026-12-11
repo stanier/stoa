@@ -33,6 +33,12 @@ type SubAgent struct {
 	inbox     chan string     // buffered 4; message_agent writes, wait_for_message reads
 	closeOnce sync.Once      // ensures inbox is closed exactly once
 	messages  []chat.Message // child's own history; never shared with parent
+
+	// result is the finished agent's result as sent to the parent, and
+	// resultQueued whether it reached the parent's resultQueue. A result that
+	// didn't (the queue was full) is shown by list_agents instead of dropped.
+	result       string
+	resultQueued bool
 }
 
 // closeInbox closes the inbox channel exactly once, preventing double-close panics.
