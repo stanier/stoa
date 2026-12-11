@@ -480,7 +480,10 @@ func (s *Server) maybeAutoCompact(ctx context.Context, sess *Session, currentTok
 		sess.id, len(msgsBefore), len(newMessages))
 
 	if sendEvent != nil {
-		sendEvent(agentproto.Event{Type: agentproto.EventTypeCompaction})
+		sendEvent(agentproto.Event{
+			Type:       agentproto.EventTypeCompaction,
+			Compaction: compactionDetails(msgsBefore, newMessages),
+		})
 	}
 
 	sess.mu.Lock()
