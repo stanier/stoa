@@ -141,13 +141,3 @@ func TestRestoreFromDB_KeepsWork(t *testing.T) {
 		t.Fatalf("after clear: %+v", workSnapshot(cleared))
 	}
 }
-
-func contents(msgs []chat.Message) []string {
-	var out []string
-	for _, m := range msgs {
-		if m.Role != chat.RoleSystem {
-			out = append(out, string(m.Role)+": "+m.Content)
-		}
-	}
-	return out
-}
