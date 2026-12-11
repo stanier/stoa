@@ -24,7 +24,7 @@ func sentMeta(t *testing.T, passUserID bool, ctx context.Context) map[string]int
 				Meta map[string]interface{} `json:"_meta"`
 			} `json:"params"`
 		}
-		json.Unmarshal(<-tr.writeChan, &req)
+		_ = json.Unmarshal(<-tr.writeChan, &req) // a bad request leaves Meta nil, which the test reports
 		got <- req.Params.Meta
 		resp, _ := json.Marshal(JSONRPCResponse{JSONRPC: "2.0", ID: req.ID,
 			Result: json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`)})
