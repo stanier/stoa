@@ -330,6 +330,7 @@ func (c *LocalClient) RestoreMessages(ctx context.Context, sessionID string, mes
 	}
 	sess.messages = append(sys, messages...)
 	sess.persistedMsgCount = 0
+	sess.toolResultsCleared = 0
 	sess.mu.Unlock()
 	c.srv.persistSession(sess)
 	return nil
