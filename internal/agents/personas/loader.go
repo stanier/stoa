@@ -7,7 +7,7 @@ import (
 
 // LoadPersona converts a config.PersonaConfig into an agents.Persona
 func LoadPersona(cfg config.PersonaConfig) agents.Persona {
-	return agents.NewBasePersona(
+	p := agents.NewBasePersona(
 		cfg.Name,
 		cfg.Description,
 		cfg.SystemPrompt,
@@ -17,6 +17,8 @@ func LoadPersona(cfg config.PersonaConfig) agents.Persona {
 		parseThinkingStyle(cfg.ThinkingStyle),
 		parseCommunicationPreference(cfg.CommunicationPreference),
 	)
+	p.SetMaxSteps(cfg.MaxSteps)
+	return p
 }
 
 func parseThinkingStyle(s string) agents.ThinkingStyle {

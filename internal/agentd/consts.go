@@ -8,19 +8,22 @@ import (
 )
 
 const (
-	// AgenticLoopTimeout is the maximum duration for a single agentic loop turn.
+	// AgenticLoopTimeout is the default bound on one turn in wall time, and
+	// on a sub-agent's run. Server.turnTimeout reads agentd.turn_timeout;
+	// see config.DefaultAgentdTurnTimeout.
 	AgenticLoopTimeout = 5 * time.Minute
 	// MCPConnectTimeout is the timeout for MCP server connection during startup.
 	MCPConnectTimeout = 30 * time.Second
-	// MaxIterations is the maximum number of LLM→tool→LLM iterations per user message.
+	// MaxIterations is the default step budget (LLM calls per turn). The
+	// loop uses Server.stepBudget, which reads agentd.max_steps, the
+	// persona and the session; see config.DefaultAgentdMaxSteps.
 	MaxIterations = 10
 )
 
 // internal aliases so the rest of the package can use the old unqualified names.
 const (
-	agenticLoopTimeout = AgenticLoopTimeout
-	mcpConnectTimeout  = MCPConnectTimeout
-	maxIterations      = MaxIterations
+	mcpConnectTimeout = MCPConnectTimeout
+	maxIterations     = MaxIterations
 )
 
 // systemMessage creates a system chat.Message from the given prompt text.

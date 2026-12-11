@@ -59,6 +59,7 @@ type BasePersona struct {
 	maxConcurrentTasks      int
 	thinkingStyle           ThinkingStyle
 	communicationPreference CommunicationPreference
+	maxSteps                int
 }
 
 // NewBasePersona creates a base persona
@@ -124,6 +125,14 @@ func (p *BasePersona) AvailableTools() []string {
 func (p *BasePersona) MaxConcurrentTasks() int {
 	return p.maxConcurrentTasks
 }
+
+// MaxSteps is the persona's own step budget per turn; 0 means agentd's default.
+// It is not part of the Persona interface: agentd checks for it with a type
+// assertion so other Persona implementations need not change.
+func (p *BasePersona) MaxSteps() int { return p.maxSteps }
+
+// SetMaxSteps sets the persona's step budget per turn.
+func (p *BasePersona) SetMaxSteps(n int) { p.maxSteps = n }
 
 // ThinkingStyle returns the persona's thinking style
 func (p *BasePersona) ThinkingStyle() ThinkingStyle {

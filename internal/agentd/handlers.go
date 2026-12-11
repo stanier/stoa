@@ -45,8 +45,15 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		req.UserID = callerID
 	}
 
+	if req.MaxSteps < 0 || req.MaxSteps > s.maxStepsLimit() {
+		http.Error(w, fmt.Sprintf("bad request: max_steps must be between 0 and %d", s.maxStepsLimit()), http.StatusBadRequest)
+		return
+	}
+
 	sessionID := uuid.New().String()
 	sess := newSession(sessionID, req.Persona, req.Source, req.UserID, req.LLMKey, req.AllowedTools)
+	sess.maxSteps = req.MaxSteps
+	sess.workDirty = req.MaxSteps != 0
 	sess.toolsLocked = len(req.AllowedTools) > 0 && IsServiceFromContext(r.Context())
 	sess.tracer = app.SetupTracer(s.cfg, sessionID)
 
@@ -74,6 +81,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			agentdb.ToolLimits{AllowedTools: req.AllowedTools, Locked: sess.toolsLocked}); err != nil {
 			logging.Warnf("agentd: db: create session %s: %v", sessionID, err)
 		}
+		s.persistWork(r.Context(), sess)
 	}
 
 	logging.Infof("agentd: created session %s (persona=%q, source=%q, user=%q)", sessionID, req.Persona, req.Source, req.UserID)
@@ -105,6 +113,7 @@ func (s *Server) handleClearSession(w http.ResponseWriter, r *http.Request, sess
 	}
 	sess.messages = kept
 	sess.persistedMsgCount = 0 // reset high-water mark; DB messages cleared below
+	resetWork(sess)            // a cleared conversation starts a fresh task list
 	sess.mu.Unlock()
 
 	// Delete persisted messages from DB so the history doesn't bleed back on restore.
@@ -330,12 +339,13 @@ func (s *Server) handleCompactSession(w http.ResponseWriter, r *http.Request, se
 		http.Error(w, fmt.Sprintf("compaction failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-	newMessages = append(newMessages, chat.NewSummaryMessage("Conversation manually compacted"))
+	newMessages = append(newMessages, chat.NewSummaryMessage(compactedManualMarker))
 
 	tokensAfter, _ := tokenCounter.CountMessages(newMessages)
 
 	sess.mu.Lock()
 	sess.messages = newMessages
+	markCompacted(sess)
 	sess.mu.Unlock()
 
 	logging.Infof("agentd: session %s compacted (%d→%d messages, %d→%d tokens)",
@@ -411,7 +421,7 @@ func (s *Server) maybeAutoCompact(ctx context.Context, sess *Session, currentTok
 		logging.Errorf("agentd: auto-compaction failed for session %s: %v", sess.id, err)
 		return
 	}
-	newMessages = append(newMessages, chat.NewSummaryMessage("Conversation automatically compacted."))
+	newMessages = append(newMessages, chat.NewSummaryMessage(compactedAutoMarker))
 
 	// Estimate tokens in the compacted context so !tokens reflects the new size.
 	// This is a char estimate; it will be replaced by real API counts on the next turn.
@@ -420,13 +430,17 @@ func (s *Server) maybeAutoCompact(ctx context.Context, sess *Session, currentTok
 	sess.mu.Lock()
 	sess.messages = newMessages
 	sess.lastInputTokens = estimatedTokens
+	markCompacted(sess)
 	sess.mu.Unlock()
 
 	logging.Infof("agentd: session %s auto-compacted (%d→%d messages)",
 		sess.id, len(msgsBefore), len(newMessages))
 
 	if sendEvent != nil {
-		sendEvent(agentproto.Event{Type: agentproto.EventTypeCompaction})
+		sendEvent(agentproto.Event{
+			Type:       agentproto.EventTypeCompaction,
+			Compaction: compactionDetails(msgsBefore, newMessages),
+		})
 	}
 
 	sess.mu.Lock()
@@ -677,7 +691,10 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 					return
 				}
 				go func(r subAgentResult) {
-					defer func() { <-agentSem }()
+					// Free the slot before "done" so a client that sends its next
+					// message as soon as it sees "done" is not told to wait.
+					release := releaseOnce(agentSem)
+					defer release()
 					label := "completed"
 					if r.isError {
 						label = "error"
@@ -687,18 +704,19 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 						fmt.Sprintf("[Agent %s %s]: %s", r.agentID, label, r.content),
 					))
 					sess.mu.Unlock()
-					ctx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)
+					ctx, cancel := context.WithTimeout(context.Background(), s.turnTimeout())
 					defer cancel()
 					finalContent, finalThinking, inputTokens, outputTokens, err := runAgenticLoop(ctx, s, sess, sendEvent)
 					sess.mu.Lock()
 					sess.totalOutputTokens += outputTokens
 					sess.mu.Unlock()
-					if err != nil {
+					if err = turnError(sess, err); err != nil {
 						sendEvent(agentproto.Event{
 							Type:  agentproto.EventTypeError,
 							Error: &agentproto.ErrorEvent{Message: err.Error()},
 						})
 					}
+					release()
 					sendEvent(agentproto.Event{
 						Type: agentproto.EventTypeDone,
 						Done: &agentproto.DoneEvent{
@@ -847,17 +865,21 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 			// Run the agentic loop in a goroutine so the read loop can still
 			// process "perm_response" messages while the loop is executing.
 			go func() {
-				defer func() { <-agentSem }()
+				// Free the slot before "done" so a client that sends its next
+				// message as soon as it sees "done" is not told to wait.
+				release := releaseOnce(agentSem)
+				defer release()
 				finalContent, finalThinking, inputTokens, outputTokens, err := handleMessage(s, sess, content, imageParts, sendEvent)
 				sess.mu.Lock()
 				sess.totalOutputTokens += outputTokens
 				sess.mu.Unlock()
-				if err != nil {
+				if err = turnError(sess, err); err != nil {
 					sendEvent(agentproto.Event{
 						Type:  agentproto.EventTypeError,
 						Error: &agentproto.ErrorEvent{Message: err.Error()},
 					})
 				}
+				release()
 				sendEvent(agentproto.Event{
 					Type: agentproto.EventTypeDone,
 					Done: &agentproto.DoneEvent{
@@ -868,6 +890,51 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 					},
 				})
 			}()
+
+		case agentproto.MessageTypeContinue:
+			// Resume a turn that stopped at its step budget (or ended before
+			// the model replied). Same one-turn-at-a-time rule as send_message.
+			select {
+			case agentSem <- struct{}{}:
+			default:
+				sendEvent(agentproto.Event{
+					Type:  agentproto.EventTypeError,
+					Error: &agentproto.ErrorEvent{Message: "a message is already being processed; please wait"},
+				})
+				continue
+			}
+			go func() {
+				// Free the slot before "done" so a client that sends its next
+				// message as soon as it sees "done" is not told to wait.
+				release := releaseOnce(agentSem)
+				defer release()
+				finalContent, finalThinking, inputTokens, outputTokens, err := continueTurn(s, sess, sendEvent)
+				sess.mu.Lock()
+				sess.totalOutputTokens += outputTokens
+				sess.mu.Unlock()
+				if err = turnError(sess, err); err != nil {
+					sendEvent(agentproto.Event{
+						Type:  agentproto.EventTypeError,
+						Error: &agentproto.ErrorEvent{Message: err.Error()},
+					})
+				}
+				release()
+				sendEvent(agentproto.Event{
+					Type: agentproto.EventTypeDone,
+					Done: &agentproto.DoneEvent{
+						FullContent:  finalContent,
+						FullThinking: finalThinking,
+						InputTokens:  inputTokens,
+						OutputTokens: outputTokens,
+					},
+				})
+			}()
+
+		case agentproto.MessageTypeCancel:
+			// Stop the running turn; its goroutine reports the cancel.
+			if !cancelTurn(sess) {
+				logging.Debugf("agentd: cancel with no turn running (session %s)", sess.id)
+			}
 
 		case agentproto.MessageTypePermResponse:
 			if msg.PermResponse == nil {

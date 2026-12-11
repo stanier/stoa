@@ -9,6 +9,7 @@ import (
 	"github.com/stanier/stoa/internal/app"
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/llm"
+	"github.com/stanier/stoa/internal/logging"
 )
 
 // sessionLLMContext builds a session's system prompt and tool list. Creation,
@@ -40,6 +41,9 @@ type storedSession struct {
 	LastInputTokens, TotalOutputTokens int
 	Overrides                          json.RawMessage
 	Messages                           []chat.Message // non-system messages
+	// Work is the long-running state from the session file. For a session
+	// from Postgres it is nil and rebuildSession reads agentd_session_work.
+	Work *storedWork
 }
 
 func storedFromDB(ds *agentdb.Session, msgs []chat.Message) storedSession {
@@ -56,7 +60,7 @@ func storedFromFile(ps *persistedSession) storedSession {
 		ID: ps.ID, Persona: ps.Persona, Source: ps.Source, UserID: ps.UserID,
 		AllowedTools: ps.AllowedTools, ToolsLocked: ps.ToolsLocked,
 		CreatedAt: ps.CreatedAt, LastInputTokens: ps.LastInputTokens, TotalOutputTokens: ps.TotalOutputTokens,
-		Messages: ps.Messages,
+		Messages: ps.Messages, Work: ps.Work,
 	}
 }
 
@@ -73,6 +77,16 @@ func (s *Server) rebuildSession(ctx context.Context, st storedSession) *Session 
 	sess.tracer = app.SetupTracer(s.cfg, st.ID)
 	sess.llmCtx = s.sessionLLMContext(ctx, st.Persona, st.AllowedTools)
 	sess.perSessionTools["list_tools"] = newListToolsTool(&sess.mu, &sess.llmCtx)
+
+	work := st.Work
+	if work == nil && s.agentDB != nil {
+		row, err := s.agentDB.GetSessionWork(ctx, st.ID)
+		if err != nil {
+			logging.Warnf("agentd: db: load work state for %s: %v", st.ID, err)
+		}
+		work = workFromDB(st.ID, row)
+	}
+	applyWork(sess, work)
 
 	if len(st.Overrides) > 0 && string(st.Overrides) != "{}" {
 		var o llm.Overrides

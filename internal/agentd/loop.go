@@ -41,7 +41,7 @@ func handleMessage(
 	// Fire title generation before the LLM call so the title appears sooner.
 	s.maybeGenerateTitle(sess, sendEvent)
 
-	ctx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), s.turnTimeout())
 	defer cancel()
 
 	return runAgenticLoop(ctx, s, sess, sendEvent)
@@ -63,6 +63,9 @@ func runAgenticLoop(
 	if permissions.SessionIDFromContext(ctx) == "" {
 		ctx = permissions.WithSessionID(ctx, sess.id)
 	}
+	// A client's "cancel" stops this loop (see cancel.go).
+	ctx, finishTurn := trackTurn(ctx, sess)
+	defer finishTurn()
 	var (
 		finalResponse  string
 		finalThinkingB strings.Builder
@@ -73,9 +76,13 @@ func runAgenticLoop(
 		totalOutputTokens int
 	)
 
-	for iteration := 0; iteration < maxIterations; iteration++ {
+	// The step budget bounds LLM calls per turn. hitBudget stays true only if
+	// every call asked for a tool, i.e. the model was stopped, not finished.
+	budget := s.stepBudget(sess)
+	hitBudget := true
+	for iteration := 0; iteration < budget; iteration++ {
 		if iteration > 0 {
-			logging.Debugf("agentd: agentic loop iteration %d/%d (session %s)", iteration+1, maxIterations, sess.id)
+			logging.Debugf("agentd: agentic loop iteration %d/%d (session %s)", iteration+1, budget, sess.id)
 		}
 
 		// Pre-flight budget check on the first iteration only.
@@ -100,9 +107,13 @@ func runAgenticLoop(
 		} else {
 			llmTools = sessionListTool(sess)
 		}
+		llmTools = s.callTools(sess, llmTools)
 		overrides := sess.overrides
 		llmKey := sess.llmKey // set again on reconnect; read under the lock
 		sess.mu.Unlock()
+		// Summaries become visible to the model and the session-state note
+		// (task list, steps left, hand-offs) is added as a final message.
+		msgs = s.callMessages(sess, msgs, budget-iteration, budget, iteration == 0)
 
 		// Debug: dump message history shape so conversation confusion is diagnosable.
 		if logging.IsDebug() {
@@ -287,11 +298,13 @@ func runAgenticLoop(
 			})
 
 			if shouldContinue {
+				s.betweenSteps(ctx, sess, lastInputTokens, iterOutputTokens, sendEvent)
 				continue
 			}
 		}
 
 		// --- Final response branch ---
+		hitBudget = false
 		if iterContent.Len() > 0 {
 			finalResponse = iterContent.String()
 			_ = usedTools // tool summary could be appended here if desired
@@ -301,6 +314,9 @@ func runAgenticLoop(
 		// Empty response without tool calls.
 		logging.Warnf("agentd: empty LLM response at iteration %d (session %s)", iteration+1, sess.id)
 		break
+	}
+	if hitBudget {
+		s.pauseAtBudget(sess, budget, sendEvent)
 	}
 
 	finalThinking := finalThinkingB.String()

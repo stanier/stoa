@@ -262,6 +262,11 @@ func (m *Model) streamFromLLM() <-chan llm.StreamChunk {
 
 	for i, msg := range m.messages {
 		if msg.Role == chat.RoleSummary || msg.Role == chat.RoleNote {
+			// The compaction summary goes to the model as a user message;
+			// notes and compaction notices stay on screen only.
+			if forModel, ok := chat.ForModel(msg); ok {
+				apiMessages = append(apiMessages, forModel)
+			}
 			continue
 		}
 		if msg.Role == chat.RoleSystem && m.respondingToZulip {
@@ -466,7 +471,7 @@ func performCompaction(m *Model) tea.Cmd {
 			return compactionErrorMsg{err: err}
 		}
 
-		summary := chat.NewSummaryMessage("Conversation compacted. Earlier messages summarized.")
+		summary := chat.NewSummaryMessage(chat.CompactedTUINotice)
 		return compactionDoneMsg{
 			newMessages: newMessages,
 			summary:     summary,

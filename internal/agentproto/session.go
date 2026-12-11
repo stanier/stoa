@@ -28,6 +28,10 @@ type SessionConfig struct {
 	// When set, agentd injects it as the API key on outbound LLM calls so
 	// inference-gateway enforces per-user quotas. Populated by webd from the auth cookie.
 	LLMKey string `json:"llm_key,omitempty"`
+	// MaxSteps sets this session's step budget: how many LLM calls one turn
+	// may make before agentd pauses it with a step_budget event. 0 uses the
+	// persona's or agentd's default. agentd caps it at agentd.max_steps_limit.
+	MaxSteps int `json:"max_steps,omitempty"`
 }
 
 // SessionInfo describes an active session.
