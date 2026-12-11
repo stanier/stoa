@@ -181,9 +181,9 @@ func (c *LocalClient) ClearSession(ctx context.Context, sessionID string) error 
 			break
 		}
 	}
-	sess.messages = kept
-	sess.persistedMsgCount = 0
+	sess.replaceHistoryLocked(kept)
 	sess.mu.Unlock()
+	c.srv.persistSession(sess)
 	logging.Infof("agentd: local: session %s cleared", sessionID)
 	return nil
 }
@@ -237,7 +237,7 @@ func (c *LocalClient) CompactSession(ctx context.Context, sessionID string) (age
 	tokensAfter, _ := tokenCounter.CountMessages(newMessages)
 
 	sess.mu.Lock()
-	sess.messages = newMessages
+	sess.replaceHistoryLocked(newMessages)
 	sess.mu.Unlock()
 
 	c.srv.persistSession(sess)
@@ -321,8 +321,7 @@ func (c *LocalClient) RestoreMessages(ctx context.Context, sessionID string, mes
 			sys = append(sys, m)
 		}
 	}
-	sess.messages = append(sys, messages...)
-	sess.persistedMsgCount = 0
+	sess.replaceHistoryLocked(append(sys, messages...))
 	sess.mu.Unlock()
 	c.srv.persistSession(sess)
 	return nil

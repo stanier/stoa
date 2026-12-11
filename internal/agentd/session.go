@@ -62,6 +62,17 @@ type Session struct {
 	// persistedMsgCount is the high-water mark for DB message writes.
 	persistedMsgCount int
 
+	// historyGen counts wholesale history rewrites (compaction, clear,
+	// restore); see replaceHistoryLocked. persistedGen is the generation the
+	// stored copy matches. When they differ, persistSession rewrites the stored
+	// history instead of appending to it.
+	historyGen   uint64
+	persistedGen uint64
+
+	// persistMu serialises persistSession for this session, so a rewrite and an
+	// append (or two session-file writes) never interleave.
+	persistMu sync.Mutex
+
 	// overrides holds per-session LLM parameter overrides set via the web UI
 	// or update_config WebSocket message. Nil fields fall back to global config.
 	overrides *llm.Overrides
@@ -121,6 +132,15 @@ type Session struct {
 	createdAt time.Time
 
 	mu sync.Mutex
+}
+
+// replaceHistoryLocked swaps in a new conversation history and marks the
+// stored copy as stale, so the next persistSession rewrites it rather than
+// appending. Use it for anything that is not a plain append. sess.mu must be
+// held.
+func (sess *Session) replaceHistoryLocked(msgs []chat.Message) {
+	sess.messages = msgs
+	sess.historyGen++
 }
 
 // newSession creates an initialised Session.

@@ -103,16 +103,10 @@ func (s *Server) handleClearSession(w http.ResponseWriter, r *http.Request, sess
 			break
 		}
 	}
-	sess.messages = kept
-	sess.persistedMsgCount = 0 // reset high-water mark; DB messages cleared below
+	// persistSession below then replaces the stored history, so the old
+	// messages don't bleed back on restore.
+	sess.replaceHistoryLocked(kept)
 	sess.mu.Unlock()
-
-	// Delete persisted messages from DB so the history doesn't bleed back on restore.
-	if s.agentDB != nil {
-		if err := s.agentDB.DeleteMessages(r.Context(), sess.id); err != nil {
-			logging.Warnf("agentd: db: delete messages for %s after clear: %v", sess.id, err)
-		}
-	}
 
 	logging.Infof("agentd: session %s cleared", sess.id)
 
@@ -335,7 +329,7 @@ func (s *Server) handleCompactSession(w http.ResponseWriter, r *http.Request, se
 	tokensAfter, _ := tokenCounter.CountMessages(newMessages)
 
 	sess.mu.Lock()
-	sess.messages = newMessages
+	sess.replaceHistoryLocked(newMessages)
 	sess.mu.Unlock()
 
 	logging.Infof("agentd: session %s compacted (%d→%d messages, %d→%d tokens)",
@@ -418,7 +412,7 @@ func (s *Server) maybeAutoCompact(ctx context.Context, sess *Session, currentTok
 	estimatedTokens, _ := compaction.NewCharEstimateCounter().CountMessages(newMessages)
 
 	sess.mu.Lock()
-	sess.messages = newMessages
+	sess.replaceHistoryLocked(newMessages)
 	sess.lastInputTokens = estimatedTokens
 	sess.mu.Unlock()
 
@@ -528,8 +522,9 @@ func (s *Server) handleRestoreMessages(w http.ResponseWriter, r *http.Request, s
 			break
 		}
 	}
-	sess.messages = append(kept, msgs...)
+	sess.replaceHistoryLocked(append(kept, msgs...))
 	sess.mu.Unlock()
+	s.persistSession(sess)
 
 	logging.Infof("agentd: session %s restored (%d messages)", sess.id, len(msgs))
 	w.WriteHeader(http.StatusNoContent)

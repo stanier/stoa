@@ -31,38 +31,50 @@ type persistedSession struct {
 }
 
 // persistSession saves session state to DB (if configured) and/or filesystem.
-// It is safe to call concurrently — it takes sess.mu internally.
+// It is safe to call concurrently: calls for one session are serialised by
+// sess.persistMu, and sess.mu is only held while taking a snapshot.
+//
+// The DB normally gets only the messages above the high-water mark. When the
+// history was rewritten since the last save (compaction, clear, restore), the
+// stored history is replaced as a whole instead: appending would reuse seq
+// numbers that already exist and the new messages would be dropped.
 func (s *Server) persistSession(sess *Session) {
-	// DB path — insert new messages above the high-water mark.
+	sess.persistMu.Lock()
+	defer sess.persistMu.Unlock()
+
 	if s.agentDB != nil {
 		sess.mu.Lock()
-		// Collect non-system messages not yet persisted.
-		var nonSystem []chat.Message
+		nonSystem := make([]chat.Message, 0, len(sess.messages))
 		for _, m := range sess.messages {
 			if m.Role != "system" {
 				nonSystem = append(nonSystem, m)
 			}
 		}
-		// Guard against persistedMsgCount exceeding nonSystem after a clear.
-		if sess.persistedMsgCount > len(nonSystem) {
-			sess.persistedMsgCount = len(nonSystem)
-		}
-		toInsert := nonSystem[sess.persistedMsgCount:]
+		gen := sess.historyGen
+		// A history that shrank without a generation bump was still rewritten.
+		rewrite := gen != sess.persistedGen || sess.persistedMsgCount > len(nonSystem)
 		startSeq := sess.persistedMsgCount
 		inputToks := sess.lastInputTokens
 		outputToks := sess.totalOutputTokens
 		sess.mu.Unlock()
 
-		if len(toInsert) > 0 {
-			if err := s.agentDB.InsertMessages(context.Background(), sess.id, toInsert, startSeq); err != nil {
-				logging.Warnf("agentd: db: insert messages for %s: %v", sess.id, err)
-			} else {
-				sess.mu.Lock()
-				sess.persistedMsgCount = startSeq + len(toInsert)
-				sess.mu.Unlock()
-			}
+		ctx := context.Background()
+		var err error
+		switch {
+		case rewrite:
+			err = s.agentDB.ReplaceMessages(ctx, sess.id, nonSystem)
+		case len(nonSystem) > startSeq:
+			err = s.agentDB.InsertMessages(ctx, sess.id, nonSystem[startSeq:], startSeq)
 		}
-		if err := s.agentDB.UpdateStats(context.Background(), sess.id, inputToks, outputToks); err != nil {
+		if err != nil {
+			logging.Warnf("agentd: db: save messages for %s: %v", sess.id, err)
+		} else {
+			sess.mu.Lock()
+			sess.persistedMsgCount = len(nonSystem)
+			sess.persistedGen = gen
+			sess.mu.Unlock()
+		}
+		if err := s.agentDB.UpdateStats(ctx, sess.id, inputToks, outputToks); err != nil {
 			logging.Warnf("agentd: db: update stats for %s: %v", sess.id, err)
 		}
 	}
