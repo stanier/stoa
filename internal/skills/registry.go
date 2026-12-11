@@ -2,6 +2,7 @@ package skills
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 )
 
@@ -70,6 +71,8 @@ func (r *Registry) ListCommands() []Command {
 	for _, cmd := range r.commands {
 		commands = append(commands, cmd)
 	}
+	// Sorted, so the system prompt that lists them is the same every time.
+	sort.Slice(commands, func(i, j int) bool { return commands[i].Name() < commands[j].Name() })
 	return commands
 }
 
@@ -85,6 +88,10 @@ func (r *Registry) ListTools() []Tool {
 	for _, tool := range r.tools {
 		tools = append(tools, tool)
 	}
+	// Sorted, so the tool list and the system prompt built from it are the
+	// same on every request; map order would change them and defeat prompt
+	// caching.
+	sort.Slice(tools, func(i, j int) bool { return tools[i].Name() < tools[j].Name() })
 	return tools
 }
 

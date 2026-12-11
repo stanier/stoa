@@ -45,8 +45,12 @@ func (c *OpenAIClient) doAudio(ctx context.Context, method, path, contentType st
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if c.pc.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.pc.APIKey)
+	key := c.pc.APIKey
+	if ov := OverridesFromContext(ctx); ov != nil && ov.APIKey != nil && *ov.APIKey != "" {
+		key = *ov.APIKey // per-user stoa-infgw_* key when routing through the gateway
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	hc := c.httpClient
 	if hc == nil {

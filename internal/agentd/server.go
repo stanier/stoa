@@ -3,6 +3,7 @@ package agentd
 import (
 	"context"
 	"fmt"
+	"github.com/stanier/stoa/internal/artifacts"
 	"net/http"
 	"strings"
 	"sync"
@@ -12,12 +13,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/stanier/stoa/internal/agentdb"
-	"github.com/stanier/stoa/internal/chat"
-	"github.com/stanier/stoa/internal/agentskills"
 	"github.com/stanier/stoa/internal/agents/personas"
-	"github.com/stanier/stoa/internal/app"
+	"github.com/stanier/stoa/internal/agentskills"
 	"github.com/stanier/stoa/internal/apikeydclient"
+	"github.com/stanier/stoa/internal/app"
 	"github.com/stanier/stoa/internal/authdclient"
+	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/config"
 	"github.com/stanier/stoa/internal/llm"
 	"github.com/stanier/stoa/internal/llm/cache"
@@ -25,6 +26,7 @@ import (
 	"github.com/stanier/stoa/internal/mcp"
 	"github.com/stanier/stoa/internal/prompts"
 	"github.com/stanier/stoa/internal/skills"
+	"github.com/stanier/stoa/internal/tooltrust"
 )
 
 // Server is the agentd HTTP/WebSocket server.
@@ -35,13 +37,13 @@ type Server struct {
 	llmClient        llm.Client
 	llmCache         *cache.MemoryCache // non-nil when response caching is enabled
 	providerRegistry *llm.ProviderRegistry
-	skillRegistry *skills.Registry
-	promptReg     *prompts.Registry
-	personaReg    *personas.Registry
-	permsSetup    *app.PermissionsSetup // may be nil when permissions disabled
-	permRouter    *permRouter           // routes permsSetup's events per session; nil when permissions disabled
-	mcpManager    *mcp.ServerManager   // may be nil if no MCP configured
-	agentSkills   []*agentskills.SkillMetadata
+	skillRegistry    *skills.Registry
+	promptReg        *prompts.Registry
+	personaReg       *personas.Registry
+	permsSetup       *app.PermissionsSetup // may be nil when permissions disabled
+	permRouter       *permRouter           // routes permsSetup's events per session; nil when permissions disabled
+	mcpManager       *mcp.ServerManager    // may be nil if no MCP configured
+	agentSkills      []*agentskills.SkillMetadata
 
 	// Auth — authdClient is set when AGENTD_AUTHD_URL is configured (production).
 	authdClient   *authdclient.Client
@@ -49,6 +51,15 @@ type Server struct {
 
 	// loopHooks contains optional callbacks invoked during the agentic loop.
 	loopHooks LoopHooks
+
+	// Pre-tool-use command hooks from config (toolhooks.go), compiled once.
+	toolHooksOnce sync.Once
+	cmdToolHooks  []*commandToolHook
+	toolHooksErr  error
+
+	// Untrusted tool output policy (tooltrust), built once from cfg.
+	toolTrustOnce sync.Once
+	toolTrust     *tooltrust.Policy
 
 	// compactionHooks contains optional callbacks invoked around compaction events.
 	compactionHooks CompactionHooks
@@ -63,8 +74,13 @@ type Server struct {
 	// When nil, falls back to filesystem (AGENTD_SESSION_DIR).
 	agentDB *agentdb.DB
 
-	metrics    *Metrics
-	promReg    *prometheus.Registry
+	// attachments reads uploaded images back from S3 so a session restored
+	// from Postgres can show the model its earlier images again. Optional:
+	// without it those images become a text note.
+	attachments *artifacts.Store
+
+	metrics        *Metrics
+	promReg        *prometheus.Registry
 	metricsHandler http.Handler
 
 	sessions map[string]*Session
@@ -173,6 +189,12 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		metricsHandler:   promhttp.HandlerFor(promReg, promhttp.HandlerOpts{}),
 	}
 
+	// Compile pre-tool-use hooks now so a bad hook config stops startup
+	// instead of blocking every tool call later.
+	if err := s.initToolHooks(); err != nil {
+		return nil, err
+	}
+
 	if permsSetup != nil {
 		s.permRouter = newPermRouter()
 		go s.permRouter.run(permsSetup.RequestChan, permsSetup.MentionChan, s.stopCh)
@@ -237,6 +259,19 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		logging.Infof("agentd: session persistence via Postgres")
 	}
 
+	// Attachment store — optional, for images in restored sessions.
+	if acfg, ok, err := artifacts.ConfigFromEnv("GARAGE_"); err != nil {
+		logging.Warnf("agentd: attachment store disabled: %v", err)
+	} else if ok {
+		st, err := artifacts.New(acfg)
+		if err != nil {
+			logging.Warnf("agentd: attachment store disabled: %v", err)
+		} else {
+			s.attachments = st
+			logging.Infof("agentd: attachment store enabled (bucket %s)", acfg.Bucket)
+		}
+	}
+
 	// Seed agent registry from config personas (idempotent — ON CONFLICT DO NOTHING).
 	if s.agentDB != nil {
 		seedCtx, seedCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -269,25 +304,32 @@ func NewServer(cfg *config.Config) (*Server, error) {
 
 	// Start async MCP connection / tool discovery.
 	if cfg != nil && cfg.MCP.Enabled && len(cfg.MCP.Servers) > 0 {
+		// Rebuild LLM context for all existing sessions once MCP tools are
+		// registered. New sessions created after this point pick up the
+		// tools automatically via BuildLLMContext.
+		rebuildContexts := func() {
+			s.mu.RLock()
+			sessions := make([]*Session, 0, len(s.sessions))
+			for _, sess := range s.sessions {
+				sessions = append(sessions, sess)
+			}
+			s.mu.RUnlock()
+
+			for _, sess := range sessions {
+				sess.mu.Lock()
+				sess.llmCtx = s.sessionLLMContext(context.Background(), sess.persona, sess.allowedTools)
+				sess.mu.Unlock()
+			}
+		}
 		mcpOpts := app.MCPSetupOptions{
 			ConnectTimeout: mcpConnectTimeout,
 			OnComplete: func(count int) {
 				logging.Infof("agentd: MCP tool discovery complete (%d tools)", count)
-				// Rebuild LLM context for all existing sessions now that MCP tools
-				// are registered. New sessions created after this point will pick
-				// up the tools automatically via BuildLLMContext.
-				s.mu.RLock()
-				sessions := make([]*Session, 0, len(s.sessions))
-				for _, sess := range s.sessions {
-					sessions = append(sessions, sess)
-				}
-				s.mu.RUnlock()
-
-				for _, sess := range sessions {
-					sess.mu.Lock()
-					sess.llmCtx = s.sessionLLMContext(context.Background(), sess.persona, sess.allowedTools)
-					sess.mu.Unlock()
-				}
+				rebuildContexts()
+			},
+			OnLateTools: func(server string, count int) {
+				logging.Infof("agentd: MCP server %q connected late (%d tools)", server, count)
+				rebuildContexts()
 			},
 		}
 		if permsSetup != nil {
@@ -314,7 +356,11 @@ func NewServer(cfg *config.Config) (*Server, error) {
 // otherwise from the filesystem session directory.
 func (s *Server) loadPersistedSessions() {
 	if s.agentDB != nil {
-		s.loadSessionsFromDB()
+		// Sessions load from Postgres on first use (acquireSession), and the
+		// session list reads Postgres, so nothing needs to be in memory up
+		// front. Loading every session and all its messages here made
+		// start-up time and memory grow with the whole history.
+		logging.Infof("agentd: sessions load from Postgres on first use")
 		return
 	}
 	if s.cfg.Agentd.SessionDir == "" {
@@ -359,6 +405,8 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("/decision-graphs", s.handleDecisionGraphs)
 	mux.HandleFunc("/decision-graphs/", s.handleDecisionGraphByID)
 	mux.HandleFunc("/realtime", s.handleRealtime)
+	mux.HandleFunc("/speech", s.handleSpeech)
+	mux.HandleFunc("/speech/", s.handleSpeech)
 	mux.Handle("/metrics", s.metricsHandler)
 
 	// Agent registry CRUD.
@@ -391,6 +439,8 @@ func (s *Server) ApikeydClient() *apikeydclient.Client { return s.apikeydClient 
 func (s *Server) AgentDB() *agentdb.DB { return s.agentDB }
 
 // loadSessionsFromDB restores all sessions and their messages from Postgres.
+// Start-up no longer calls it (sessions load on first use); tests use it to
+// check a full restore.
 func (s *Server) loadSessionsFromDB() {
 	dbSessions, err := s.agentDB.ListSessions(context.Background(), "")
 	if err != nil {
@@ -437,6 +487,7 @@ func (s *Server) loadSessionFromDB(ctx context.Context, sessionID string) (*Sess
 	}
 
 	sess := s.rebuildSession(ctx, storedFromDB(ds, msgs))
+	sess.lastUsed = time.Now() // fresh in memory; not idle since its creation date
 
 	// Write lock: a concurrent goroutine may have already recovered the same
 	// session. Prefer the existing entry to avoid duplicating state.
@@ -511,25 +562,20 @@ func (s *Server) handleSessionSubroute(w http.ResponseWriter, r *http.Request) {
 	sessionID := rest[:slash]
 	suffix := rest[slash+1:] // "ws"
 
-	s.mu.RLock()
-	sess, ok := s.sessions[sessionID]
-	s.mu.RUnlock()
-
-	if !ok {
-		if s.agentDB != nil {
-			var err error
-			sess, err = s.loadSessionFromDB(r.Context(), sessionID)
-			if err != nil {
-				logging.Errorf("agentd: session recovery for %s: %v", sessionID, err)
-				http.Error(w, "session recovery failed", http.StatusInternalServerError)
-				return
-			}
-		}
-		if sess == nil {
-			http.Error(w, "session not found", http.StatusNotFound)
-			return
-		}
+	// Loads the session from Postgres when it isn't in memory, and holds it
+	// for the whole request (a WebSocket's whole life) so the idle sweep
+	// leaves it alone.
+	sess, err := s.acquireSession(r.Context(), sessionID)
+	if err != nil {
+		logging.Errorf("agentd: session recovery for %s: %v", sessionID, err)
+		http.Error(w, "session recovery failed", http.StatusInternalServerError)
+		return
 	}
+	if sess == nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	defer sess.release()
 
 	// Ownership check: non-service users may only access their own sessions.
 	// Unowned (legacy) sessions are service-only.

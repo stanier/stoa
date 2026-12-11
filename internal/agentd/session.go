@@ -33,6 +33,12 @@ type SubAgent struct {
 	inbox     chan string     // buffered 4; message_agent writes, wait_for_message reads
 	closeOnce sync.Once      // ensures inbox is closed exactly once
 	messages  []chat.Message // child's own history; never shared with parent
+
+	// result is the finished agent's result as sent to the parent, and
+	// resultQueued whether it reached the parent's resultQueue. A result that
+	// didn't (the queue was full) is shown by list_agents instead of dropped.
+	result       string
+	resultQueued bool
 }
 
 // closeInbox closes the inbox channel exactly once, preventing double-close panics.
@@ -62,6 +68,30 @@ type Session struct {
 	// persistedMsgCount is the high-water mark for DB message writes.
 	persistedMsgCount int
 
+	// historyGen counts wholesale history rewrites (compaction, clear,
+	// restore); see replaceHistoryLocked. persistedGen is the generation the
+	// stored copy matches. When they differ, persistSession rewrites the stored
+	// history instead of appending to it.
+	historyGen   uint64
+	persistedGen uint64
+
+	// turnSem allows one agentic loop at a time on this session. It lives on
+	// the session, not the connection, so a second tab or a reconnect while a
+	// turn is running can't start a second loop on the same history.
+	turnSem chan struct{}
+
+	// refs counts requests and connections using the session (see
+	// acquireSession); lastUsed is when the last of them ended. evicted is set
+	// when the idle sweep drops the session from memory, so a holder that sees
+	// it looks the session up again instead of using a stale copy.
+	refs     int
+	lastUsed time.Time
+	evicted  bool
+
+	// persistMu serialises persistSession for this session, so a rewrite and an
+	// append (or two session-file writes) never interleave.
+	persistMu sync.Mutex
+
 	// overrides holds per-session LLM parameter overrides set via the web UI
 	// or update_config WebSocket message. Nil fields fall back to global config.
 	overrides *llm.Overrides
@@ -73,10 +103,14 @@ type Session struct {
 	// Rebuilt at session creation and again after MCP tools register.
 	llmCtx app.LLMContext
 
-	// toolsRevealed tracks whether the LLM has called list_tools yet.
-	// Until it does, only list_tools (and any pinned tools) are passed to the API.
-	// After the first call, the full llmCtx.Tools set is used.
+	// toolsRevealed tracks whether the LLM has asked for every tool by calling
+	// list_tools with no arguments. Until then, only list_tools and the tools
+	// in loadedTools are passed to the API; after it, the full llmCtx.Tools set.
 	toolsRevealed bool
+
+	// loadedTools holds the tools the LLM loaded by name or search through
+	// list_tools, so each request carries only the tools it asked for.
+	loadedTools map[string]bool
 
 	// permPending maps permission request ID → response channel.
 	// The agentic loop blocks on the channel; the WebSocket read loop sends to it.
@@ -120,7 +154,45 @@ type Session struct {
 
 	createdAt time.Time
 
+	// Long-running work state (see longrun.go and tasklist.go).
+	//
+	// tasks is the model's task list and progress log, kept by the task_list
+	// tool. maxSteps is this session's own step budget (0 = persona or config
+	// default). pausedAfterSteps is non-zero when the last turn stopped at its
+	// step budget, so the next call can say so. workDirty marks any of these
+	// three as changed since they were last written to Postgres.
+	tasks            taskState
+	maxSteps         int
+	pausedAfterSteps int
+	workDirty        bool
+
+	// compactedSinceCall is set when compaction replaced the history, so the
+	// next LLM call carries a hand-off note.
+	compactedSinceCall bool
+
+	// toolResultsCleared is how many of the oldest tool results are sent to
+	// the model cleared (see toolclear.go). It only grows until the history
+	// is replaced.
+	toolResultsCleared int
+
+	// Turn cancel (see cancel.go). turnCancels holds the cancel func of each
+	// agentic loop running on this session; cancelRequested is set when a
+	// client cancelled the current turn.
+	turnCancels     map[int]context.CancelFunc
+	nextTurnID      int
+	cancelRequested bool
+
 	mu sync.Mutex
+}
+
+// replaceHistoryLocked swaps in a new conversation history and marks the
+// stored copy as stale, so the next persistSession rewrites it rather than
+// appending. Use it for anything that is not a plain append. sess.mu must be
+// held.
+func (sess *Session) replaceHistoryLocked(msgs []chat.Message) {
+	sess.messages = msgs
+	sess.historyGen++
+	sess.toolResultsCleared = 0 // tool result clearing starts over (toolclear.go)
 }
 
 // newSession creates an initialised Session.
@@ -137,7 +209,9 @@ func newSession(id, persona, source, userID, llmKey string, allowedTools []strin
 		subAgents:       make(map[string]*SubAgent),
 		resultQueue:     make(chan subAgentResult, 20),
 		perSessionTools: make(map[string]skills.Tool),
+		loadedTools:     make(map[string]bool),
 		resultCache:     make(map[string]string),
+		turnSem:         make(chan struct{}, 1),
 		createdAt:       time.Now(),
 	}
 }

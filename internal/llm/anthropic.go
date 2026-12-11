@@ -10,6 +10,7 @@ import (
 
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/config"
+	"github.com/stanier/stoa/internal/logging"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -158,22 +159,7 @@ func (c *AnthropicClient) SendMessage(ctx context.Context, messages []chat.Messa
 		apiMessages = rebuildAnthropicMessages(raw.Messages)
 		systemBlocks = rebuildAnthropicSystem(raw.System)
 	} else {
-		apiMessages = make([]anthropic.MessageParam, 0, len(messages))
-		for _, msg := range messages {
-			switch msg.Role {
-			case chat.RoleSystem:
-				systemBlocks = append(systemBlocks, anthropic.TextBlockParam{Text: msg.Content})
-			case chat.RoleUser:
-				apiMessages = append(apiMessages, anthropicUserMessage(msg))
-			case chat.RoleAssistant:
-				apiMessages = append(apiMessages, anthropic.MessageParam{
-					Role: anthropic.MessageParamRoleAssistant,
-					Content: []anthropic.ContentBlockParamUnion{{
-						OfText: &anthropic.TextBlockParam{Text: msg.Content},
-					}},
-				})
-			}
-		}
+		systemBlocks, apiMessages = anthropicMessagesFromChat(messages)
 	}
 
 	// Merge model override from context if present.
@@ -231,6 +217,10 @@ func (c *AnthropicClient) SendMessage(ctx context.Context, messages []chat.Messa
 		sendOpts = append(sendOpts, option.WithAPIKey(*ov.APIKey))
 	}
 
+	if c.promptCachingEnabled() && !usesRawAnthropicMessages(ctx) {
+		applyPromptCaching(&params)
+	}
+
 	// Create message
 	message, err := c.client.Messages.New(ctx, params, sendOpts...)
 	if err != nil {
@@ -262,22 +252,7 @@ func (c *AnthropicClient) StreamMessage(ctx context.Context, messages []chat.Mes
 		apiMessages = rebuildAnthropicMessages(raw.Messages)
 		systemBlocks = rebuildAnthropicSystem(raw.System)
 	} else {
-		apiMessages = make([]anthropic.MessageParam, 0, len(messages))
-		for _, msg := range messages {
-			switch msg.Role {
-			case chat.RoleSystem:
-				systemBlocks = append(systemBlocks, anthropic.TextBlockParam{Text: msg.Content})
-			case chat.RoleUser:
-				apiMessages = append(apiMessages, anthropicUserMessage(msg))
-			case chat.RoleAssistant:
-				apiMessages = append(apiMessages, anthropic.MessageParam{
-					Role: anthropic.MessageParamRoleAssistant,
-					Content: []anthropic.ContentBlockParamUnion{{
-						OfText: &anthropic.TextBlockParam{Text: msg.Content},
-					}},
-				})
-			}
-		}
+		systemBlocks, apiMessages = anthropicMessagesFromChat(messages)
 	}
 
 	// Create message parameters — MaxTokens set below after merging overrides.
@@ -402,6 +377,9 @@ func (c *AnthropicClient) StreamMessage(ctx context.Context, messages []chat.Mes
 	}
 
 	// Create streaming message
+	if c.promptCachingEnabled() && !usesRawAnthropicMessages(ctx) {
+		applyPromptCaching(&params)
+	}
 	stream := c.client.Messages.NewStreaming(ctx, params, streamOpts...)
 
 	// Create output channel
@@ -476,11 +454,21 @@ func (c *AnthropicClient) StreamMessage(ctx context.Context, messages []chat.Mes
 		}
 
 		// Send done signal
+		// input_tokens counts only the part of the prompt after the last
+		// cache hit or write; the prompt's full size is the sum of all three.
+		cacheRead := int(acc.Usage.CacheReadInputTokens)
+		cacheWrite := int(acc.Usage.CacheCreationInputTokens)
+		if cacheRead > 0 || cacheWrite > 0 {
+			logging.Debugf("anthropic: prompt cache read %d, wrote %d, uncached %d input tokens",
+				cacheRead, cacheWrite, acc.Usage.InputTokens)
+		}
 		out <- StreamChunk{
-			Done:         true,
-			InputTokens:  int(acc.Usage.InputTokens),
-			OutputTokens: int(acc.Usage.OutputTokens),
-			StopSequence: acc.StopSequence,
+			Done:                true,
+			InputTokens:         int(acc.Usage.InputTokens) + cacheRead + cacheWrite,
+			CacheReadTokens:     cacheRead,
+			CacheCreationTokens: cacheWrite,
+			OutputTokens:        int(acc.Usage.OutputTokens),
+			StopSequence:        acc.StopSequence,
 		}
 	}()
 

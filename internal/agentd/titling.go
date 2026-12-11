@@ -122,9 +122,17 @@ func (s *Server) generateTitle(ctx context.Context, msgs []chat.Message, llmKey 
 		if m.Role != "user" && m.Role != "assistant" {
 			continue
 		}
-		// Skip tool result/error lines injected into user turns by the loop.
+		// Skip tool result/error lines that older sessions stored as user turns.
 		if m.Role == "user" && (strings.HasPrefix(m.Content, "[Tool result for ") || strings.HasPrefix(m.Content, "[Tool error for ")) {
 			continue
+		}
+		// Keep an assistant turn's text but not its tool calls, whose results
+		// are left out above.
+		if len(m.ToolCalls) > 0 {
+			if m.Content == "" {
+				continue
+			}
+			m.ToolCalls = nil
 		}
 		nonSystem = append(nonSystem, m)
 	}

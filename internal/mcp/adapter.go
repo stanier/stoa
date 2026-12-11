@@ -13,6 +13,12 @@ type MCPToolAdapter struct {
 	client      *Client
 	serverName  string
 	description ToolDescription
+	passUserID  bool // send the caller's user ID in each call's _meta
+
+	// current, when set, returns the server's live client. The manager sets it
+	// so that tools keep working after a reconnect replaces the client; nil
+	// from it means the server is reconnecting.
+	current func() *Client
 }
 
 // NewMCPToolAdapter creates a new MCP tool adapter
@@ -22,6 +28,14 @@ func NewMCPToolAdapter(client *Client, serverName string, desc ToolDescription) 
 		serverName:  serverName,
 		description: desc,
 	}
+}
+
+// WithUserID makes the adapter send the caller's user ID (see WithCallerUser)
+// to the server with every call, so the server can keep each user's data
+// apart. Turn it on only for servers trusted with the ID.
+func (a *MCPToolAdapter) WithUserID(on bool) *MCPToolAdapter {
+	a.passUserID = on
+	return a
 }
 
 // Name returns the tool name
@@ -65,11 +79,28 @@ func (a *MCPToolAdapter) Execute(ctx context.Context, params json.RawMessage) (s
 		}, nil
 	}
 
+	client := a.client
+	if a.current != nil {
+		client = a.current()
+	}
+	if client == nil {
+		return skills.ToolResult{
+			Success: false,
+			Error:   fmt.Sprintf("MCP server %q is not connected (reconnecting); try again shortly", a.serverName),
+		}, nil
+	}
+
 	// Call MCP tool
-	result, err := a.client.CallTool(ctx, CallToolParams{
+	call := CallToolParams{
 		Name:      a.description.Name,
 		Arguments: args,
-	})
+	}
+	if a.passUserID {
+		if userID := CallerUser(ctx); userID != "" {
+			call.Meta = map[string]interface{}{MetaUserID: userID}
+		}
+	}
+	result, err := client.CallTool(ctx, call)
 
 	if err != nil {
 		return skills.ToolResult{

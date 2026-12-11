@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stanier/stoa/internal/agentproto"
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/logging"
 
@@ -43,9 +44,22 @@ func handleKeyCtrlC(m Model) (Model, tea.Cmd) {
 		return m, m.quit()
 	}
 	m.ctrlCPending = true
-	return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg {
+	reset := tea.Tick(2*time.Second, func(time.Time) tea.Msg {
 		return ctrlCResetMsg{}
 	})
+	// While agentd is working on a turn, the first Ctrl+C also cancels it;
+	// /continue picks it up again. A second press still quits.
+	if m.isStreaming && m.conn != nil {
+		conn := m.conn
+		cancel := func() tea.Msg {
+			if err := conn.Send(agentproto.ClientMessage{Type: agentproto.MessageTypeCancel}); err != nil {
+				return agentDisconnectedMsg{err: err}
+			}
+			return nil
+		}
+		return m, tea.Batch(cancel, reset)
+	}
+	return m, reset
 }
 
 func handleKeyCtrlQ(m Model) (Model, tea.Cmd) {
@@ -89,6 +103,18 @@ func handleKeyEnter(m Model) (Model, tea.Cmd) {
 	value := strings.TrimSpace(m.textarea.Value())
 	if value == "" {
 		return m, nil
+	}
+
+	// /continue resumes a turn that agentd paused at its step budget. It is
+	// part of the agentd protocol, not a registered command, so it is handled
+	// here; in standalone mode it falls through to the command registry.
+	if value == "/continue" && m.conn != nil && m.viewingAgentID == "" {
+		if m.isStreaming {
+			return m, nil
+		}
+		m.textarea.Reset()
+		m.clearTextareaBuffer("")
+		return m.continueAgentD()
 	}
 
 	if strings.HasPrefix(value, "/") {
@@ -167,6 +193,7 @@ func handleWindowSizeMsg(m Model, msg tea.WindowSizeMsg) (Model, tea.Cmd) {
 	} else {
 		m.viewport.Width = effectiveWidth - 4
 		m.viewport.Height = msg.Height - 8
+		m.snapshotStableMessages() // earlier messages wrap differently now
 		m.updateViewport()
 	}
 
@@ -228,6 +255,7 @@ func handleMouseMsg(m Model, msg tea.MouseMsg) (Model, tea.Cmd) {
 				if isDoubleClick {
 					// Toggle expanded state
 					m.expandedToolResults[msgIdx] = !m.expandedToolResults[msgIdx]
+					m.snapshotStableMessages()
 					m.updateViewport()
 					m.lastClickIndex = -1 // Reset to prevent triple-click
 				} else {

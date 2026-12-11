@@ -363,6 +363,27 @@ securityContext:
     - ALL
 ```
 
+### Landlock Sandbox (mcp-filesystem, mcp-shell)
+
+Inside the container, `mcp-filesystem` and `mcp-shell` also restrict themselves with [Landlock](https://docs.kernel.org/userspace-api/landlock.html) (Linux 5.13+) before serving any request. The restriction is enforced by the kernel, covers every command `mcp-shell` runs, and cannot be lifted by the process.
+
+| Server | Read-write | Read-only |
+|--------|-----------|-----------|
+| mcp-filesystem | `-root` | nothing else |
+| mcp-shell | `-workspace`, `/tmp`, `/dev/null`, `/dev/zero`, `/dev/full` | `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/proc`, `/dev/random`, `/dev/urandom`, `$HOME` |
+
+Everything else is denied: `ls /` inside `mcp-shell` fails with "Permission denied". Network access is not restricted by Landlock; that stays with the container networks and the squid egress proxy.
+
+Flags (both servers, add them under `args:` in the MCP server config):
+
+- `-sandbox=best-effort` (default): enforce what the kernel supports; on a kernel without Landlock, log `sandbox: WARNING Landlock is not available ...` and run unsandboxed
+- `-sandbox=required`: refuse to start unless Landlock is enforced
+- `-sandbox=off`: disable the sandbox
+- `-sandbox-ro PATH` / `-sandbox-rw PATH`: allow extra paths (repeatable or comma-separated); a missing extra path is a startup error
+- `-sandbox-home=false` (mcp-shell only): don't grant `$HOME`. It is granted read-only by default because git exits when `~/.gitconfig` exists but can't be read; in the image `$HOME` is an empty `/home/mcp`, but on a bare host it may hold credentials
+
+The startup log line `sandbox: Landlock enforced for mcp-shell (kernel ABI vN): rw=[...] ro=[...]` shows exactly what was allowed. Podman's and Docker's default seccomp profiles both allow the Landlock syscalls.
+
 ### Network Isolation
 
 MCP containers run on isolated network:

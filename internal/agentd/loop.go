@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -11,8 +12,10 @@ import (
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/llm"
 	"github.com/stanier/stoa/internal/logging"
+	"github.com/stanier/stoa/internal/mcp"
 	"github.com/stanier/stoa/internal/permissions"
 	"github.com/stanier/stoa/internal/presidio"
+	"github.com/stanier/stoa/internal/skills"
 )
 
 // handleMessage appends the user's content to the session history and runs the
@@ -22,17 +25,23 @@ import (
 func handleMessage(
 	s *Server,
 	sess *Session,
-	content string,
-	imageParts []chat.ImagePart,
+	turn userTurn,
 	sendEvent func(agentproto.Event),
 ) (string, string, int, int, error) {
-	logging.Infof("agentd: processing message (len=%d, session %s)", len(content), sess.id)
+	ctx, cancel := context.WithTimeout(context.Background(), s.turnTimeout())
+	defer cancel()
+
+	// Audio attachments become transcripts here; the audio is not kept.
+	content, transcripts := s.transcribeTurnAudio(ctx, sess, turn)
+	logging.Infof("agentd: processing message (len=%d, images=%d, audio=%d, session %s)",
+		len(content), len(turn.Images), len(turn.Audio), sess.id)
 
 	// Append user message, including any inlined image parts.
 	msg := chat.NewUserMessage(content)
-	if len(imageParts) > 0 {
-		msg.ImageParts = imageParts
+	if len(turn.Images) > 0 {
+		msg.ImageParts = turn.Images
 	}
+	msg.Transcripts = transcripts
 	sess.mu.Lock()
 	sess.messages = append(sess.messages, msg)
 	sess.mu.Unlock()
@@ -41,12 +50,8 @@ func handleMessage(
 	// Fire title generation before the LLM call so the title appears sooner.
 	s.maybeGenerateTitle(sess, sendEvent)
 
-	ctx, cancel := context.WithTimeout(context.Background(), agenticLoopTimeout)
-	defer cancel()
-
 	return runAgenticLoop(ctx, s, sess, sendEvent)
 }
-
 
 // runAgenticLoop runs the LLM→tool→LLM agentic loop against sess.messages as-is
 // (no message prepend). Used for both normal user turns (via handleMessage) and
@@ -63,6 +68,15 @@ func runAgenticLoop(
 	if permissions.SessionIDFromContext(ctx) == "" {
 		ctx = permissions.WithSessionID(ctx, sess.id)
 	}
+	// Tell MCP servers that opt in which user the calls are for. A
+	// sub-agent's context already carries its parent's user.
+	if mcp.CallerUser(ctx) == "" && sess.userID != "" {
+		ctx = mcp.WithCallerUser(ctx, sess.userID)
+	}
+
+	// A client's "cancel" stops this loop (see cancel.go).
+	ctx, finishTurn := trackTurn(ctx, sess)
+	defer finishTurn()
 	var (
 		finalResponse  string
 		finalThinkingB strings.Builder
@@ -73,9 +87,19 @@ func runAgenticLoop(
 		totalOutputTokens int
 	)
 
-	for iteration := 0; iteration < maxIterations; iteration++ {
+	// The step budget bounds LLM calls per turn. hitBudget stays true only if
+	// every call asked for a tool, i.e. the model was stopped, not finished.
+	budget := s.stepBudget(sess)
+	hitBudget := true
+	for iteration := 0; iteration < budget; iteration++ {
 		if iteration > 0 {
-			logging.Debugf("agentd: agentic loop iteration %d/%d (session %s)", iteration+1, maxIterations, sess.id)
+			logging.Debugf("agentd: agentic loop iteration %d/%d (session %s)", iteration+1, budget, sess.id)
+		}
+
+		// Images restored from Postgres carry only a reference; fetch them
+		// (or turn them into a note) before the first call.
+		if iteration == 0 {
+			s.resolveSessionImages(ctx, sess)
 		}
 
 		// Pre-flight budget check on the first iteration only.
@@ -87,22 +111,20 @@ func runAgenticLoop(
 		}
 
 		// Snapshot messages and tool list for this call (do not hold lock during I/O).
-		// Before the LLM has called list_tools, only expose list_tools itself so the
-		// agent must discover available tools explicitly. After list_tools is called,
-		// pass the full filtered tool set.
+		// Only the tools the LLM has loaded through list_tools are passed to the
+		// API, so each request carries the definitions it needs and no more.
 		sess.mu.Lock()
 		// Safe read-only view: all writes to sess.messages happen after
 		// StreamMessage returns, under sess.mu, so no copy is needed.
 		msgs := sess.messages
-		var llmTools []llm.Tool
-		if sess.toolsRevealed {
-			llmTools = sess.llmCtx.Tools
-		} else {
-			llmTools = sessionListTool(sess)
-		}
+		llmTools := sessionTools(sess)
+		llmTools = s.callTools(sess, llmTools)
 		overrides := sess.overrides
 		llmKey := sess.llmKey // set again on reconnect; read under the lock
 		sess.mu.Unlock()
+		// Summaries become visible to the model and the session-state note
+		// (task list, steps left, hand-offs) is added as a final message.
+		msgs = s.callMessages(sess, msgs, budget-iteration, budget, iteration == 0)
 
 		// Debug: dump message history shape so conversation confusion is diagnosable.
 		if logging.IsDebug() {
@@ -157,7 +179,7 @@ func runAgenticLoop(
 			iterContent          strings.Builder
 			iterThinking         strings.Builder
 			iterOutputTokens     int
-			toolUse              *llm.ToolUse
+			toolUses             []*llm.ToolUse
 			inputAnonymizations  []presidio.AnonymizationRecord
 			outputAnonymizations []presidio.AnonymizationRecord
 		)
@@ -189,7 +211,8 @@ func runAgenticLoop(
 				})
 			}
 			if chunk.ToolUse != nil {
-				toolUse = chunk.ToolUse
+				// A model may call several tools in one response; keep them all.
+				toolUses = append(toolUses, chunk.ToolUse)
 			}
 			if chunk.Done {
 				lastInputTokens = chunk.InputTokens
@@ -234,64 +257,38 @@ func runAgenticLoop(
 		}
 
 		// --- Tool use branch ---
-		if toolUse != nil {
+		if len(toolUses) > 0 {
 			usedTools = true
 
-			// Pre-flight permission check so we can mark the ToolInvoked event.
-			var requiresPermission bool
-			if s.permsSetup != nil {
-				var preParams map[string]interface{}
-				_ = json.Unmarshal(toolUse.Parameters, &preParams)
-				if dec, err := s.permsSetup.Checker.Check(ctx, toolUse.Name, "", preParams); err == nil && dec.RequiresPrompt {
-					requiresPermission = true
+			// Record the assistant turn as the model produced it: its text and
+			// every tool call, each answered below by a tool result message.
+			calls := make([]chat.ToolCall, len(toolUses))
+			for i, tu := range toolUses {
+				calls[i] = chat.ToolCall{ID: tu.ID, Name: tu.Name, Input: json.RawMessage(tu.Parameters)}
+			}
+			sess.mu.Lock()
+			sess.messages = append(sess.messages, chat.NewAssistantToolCallMessage(iterContent.String(), calls))
+			sess.mu.Unlock()
+
+			// Run the calls in the order the model gave them.
+			for i, toolUse := range toolUses {
+				if fatalErr := runToolUse(ctx, s, sess, toolUse, iteration, sendEvent); fatalErr != nil {
+					// Every recorded call needs a result, or the next request
+					// is rejected; mark the calls that never ran.
+					for _, skipped := range toolUses[i+1:] {
+						appendToolResult(sess, skipped.ID, skipped.Name,
+							"Not run: an earlier tool call in this turn failed.", false)
+					}
+					return finalResponse, finalThinkingB.String(), lastInputTokens, totalOutputTokens, fatalErr
 				}
 			}
-
-			sendEvent(agentproto.Event{
-				Type: agentproto.EventTypeToolInvoked,
-				ToolInvoked: &agentproto.ToolInvokedEvent{
-					ToolName:           toolUse.Name,
-					ToolUseID:          toolUse.ID,
-					Params:             toolUse.Parameters,
-					RequiresPermission: requiresPermission,
-				},
-			})
-
-			var toolParams map[string]interface{}
-			_ = json.Unmarshal(toolUse.Parameters, &toolParams)
-			_ = sess.tracer.LogToolCall(toolUse.Name, toolUse.ID, toolParams)
-
-			// Once the LLM calls list_tools, reveal the full tool set for subsequent iterations.
-		if toolUse.Name == "list_tools" {
-			sess.mu.Lock()
-			sess.toolsRevealed = true
-			sess.mu.Unlock()
-		}
-
-		s.runPreTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolUse.Parameters)
-		toolResult, shouldContinue, fatalErr := executeToolCall(ctx, s, sess, toolUse, iteration)
-			s.runPostTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolResult, fatalErr)
-			if fatalErr != nil {
-				return finalResponse, finalThinkingB.String(), lastInputTokens, totalOutputTokens, fatalErr
-			}
-			_ = sess.tracer.LogToolResult(toolUse.Name, toolUse.ID, toolResult)
-
-			sendEvent(agentproto.Event{
-				Type: agentproto.EventTypeToolResult,
-				ToolResult: &agentproto.ToolResultEvent{
-					ToolName:  toolUse.Name,
-					ToolUseID: toolUse.ID,
-					Result:    toolResult,
-					IsError:   !shouldContinue,
-				},
-			})
-
-			if shouldContinue {
-				continue
-			}
+			// Compact if needed and save the session before the next call.
+			s.betweenSteps(ctx, sess, lastInputTokens, iterOutputTokens, sendEvent)
+			continue
 		}
 
 		// --- Final response branch ---
+		hitBudget = false
 		if iterContent.Len() > 0 {
 			finalResponse = iterContent.String()
 			_ = usedTools // tool summary could be appended here if desired
@@ -301,6 +298,9 @@ func runAgenticLoop(
 		// Empty response without tool calls.
 		logging.Warnf("agentd: empty LLM response at iteration %d (session %s)", iteration+1, sess.id)
 		break
+	}
+	if hitBudget {
+		s.pauseAtBudget(sess, budget, sendEvent)
 	}
 
 	finalThinking := finalThinkingB.String()
@@ -379,10 +379,82 @@ func toolAllowedForSession(s *Server, sess *Session, name string) bool {
 	return false
 }
 
-// executeToolCall runs a single tool and appends the result as a user message.
+// runToolUse runs one tool call from the model: it emits the invoked and
+// result events, runs the hooks and the tool, and appends the tool result
+// message. It returns an error only when the turn has to stop.
+func runToolUse(
+	ctx context.Context,
+	s *Server,
+	sess *Session,
+	toolUse *llm.ToolUse,
+	iteration int,
+	sendEvent func(agentproto.Event),
+) error {
+	// Pre-flight permission check so we can mark the ToolInvoked event.
+	var requiresPermission bool
+	if s.permsSetup != nil {
+		var preParams map[string]interface{}
+		_ = json.Unmarshal(toolUse.Parameters, &preParams)
+		if dec, err := s.permsSetup.Checker.Check(ctx, toolUse.Name, "", preParams); err == nil && dec.RequiresPrompt {
+			requiresPermission = true
+		}
+	}
+
+	sendEvent(agentproto.Event{
+		Type: agentproto.EventTypeToolInvoked,
+		ToolInvoked: &agentproto.ToolInvokedEvent{
+			ToolName:           toolUse.Name,
+			ToolUseID:          toolUse.ID,
+			Params:             toolUse.Parameters,
+			RequiresPermission: requiresPermission,
+		},
+	})
+
+	var toolParams map[string]interface{}
+	_ = json.Unmarshal(toolUse.Parameters, &toolParams)
+	_ = sess.tracer.LogToolCall(toolUse.Name, toolUse.ID, toolParams)
+
+	// list_tools loads the tools it names or finds for later iterations.
+	if toolUse.Name == "list_tools" {
+		loadListedTools(sess, toolUse.Parameters)
+	}
+
+	s.runPreTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolUse.Parameters)
+	toolResult, ok, fatalErr := executeToolCall(ctx, s, sess, toolUse, iteration)
+	s.runPostTool(ctx, sess.id, toolUse.Name, toolUse.ID, toolResult, fatalErr)
+	if fatalErr != nil {
+		appendToolResult(sess, toolUse.ID, toolUse.Name, "ERROR: "+fatalErr.Error(), false)
+		return fatalErr
+	}
+	_ = sess.tracer.LogToolResult(toolUse.Name, toolUse.ID, toolResult)
+
+	sendEvent(agentproto.Event{
+		Type: agentproto.EventTypeToolResult,
+		ToolResult: &agentproto.ToolResultEvent{
+			ToolName:  toolUse.Name,
+			ToolUseID: toolUse.ID,
+			Result:    toolResult,
+			IsError:   !ok,
+		},
+	})
+	return nil
+}
+
+// appendToolResult appends the result of one tool call to the history.
+func appendToolResult(sess *Session, toolUseID, toolName, content string, success bool) {
+	sess.mu.Lock()
+	sess.messages = append(sess.messages, chat.NewToolResultMessage(toolName, toolUseID, content, success))
+	sess.mu.Unlock()
+}
+
+// executeToolCall runs a single tool and appends its result as a tool result
+// message answering the call's ID.
 // Per-session tools (e.g. spawn_agent) are checked before the global skill registry
 // so that real implementations shadow stubs.
-// Returns (resultText, shouldContinue, fatalError).
+// Returns (resultText, succeeded, fatalError). A tool that fails to run is
+// reported to the model as a failed result; fatalError is set only when the
+// turn's context is done, in which case nothing was appended and the caller
+// records the failure.
 func executeToolCall(
 	ctx context.Context,
 	s *Server,
@@ -419,36 +491,41 @@ func executeToolCall(
 		errMsg := fmt.Sprintf("Tool '%s' does not exist. Use only tools listed in your system prompt.", toolUse.Name)
 		logging.Warnf("agentd: tool not found: %s", toolUse.Name)
 
-		sess.mu.Lock()
-		sess.messages = append(sess.messages, chat.Message{
-			Role:    "user",
-			Content: fmt.Sprintf("[Tool error for %s]: %s", toolUse.Name, errMsg),
-		})
-		sess.mu.Unlock()
+		appendToolResult(sess, toolUse.ID, toolUse.Name, errMsg, false)
+		return "ERROR: " + errMsg, false, nil
+	}
 
-		return "ERROR: " + errMsg, true, nil
+	// Pre-tool-use hooks may block the call or rewrite its arguments.
+	if forModel, forUI, ok := gateToolCall(ctx, s, sess, toolUse, tool); !ok {
+		appendToolResult(sess, toolUse.ID, toolUse.Name, forModel, false)
+		return forUI, false, nil
 	}
 
 	// Execute the tool.
-	result, err := tool.Execute(ctx, json.RawMessage(toolUse.Parameters))
+	result, err := runTool(ctx, tool, json.RawMessage(toolUse.Parameters))
 	s.metrics.toolCallDuration.WithLabelValues(toolUse.Name).Observe(time.Since(toolStart).Seconds())
 	if err != nil {
 		s.metrics.toolCallsTotal.WithLabelValues(toolUse.Name, "error").Inc()
-		return "", false, fmt.Errorf("tool execution failed: %w", err)
+		if ctx.Err() != nil {
+			// The turn was cancelled or ran out of time: stop it.
+			return "", false, fmt.Errorf("tool execution failed: %w", err)
+		}
+		// Any other failure (a dropped MCP connection, a timeout inside the
+		// tool, a panic) is the model's to see and work around, as with a
+		// tool that reports its own error.
+		logging.Warnf("agentd: tool %s failed to run: %v", toolUse.Name, err)
+		errMsg := fmt.Sprintf("Tool '%s' failed to run: %v", toolUse.Name, err)
+		appendToolResult(sess, toolUse.ID, toolUse.Name, errMsg, false)
+		return "ERROR: " + errMsg, false, nil
 	}
 
 	if !result.Success {
 		s.metrics.toolCallsTotal.WithLabelValues(toolUse.Name, "error").Inc()
 		logging.Warnf("agentd: tool %s returned error: %s", toolUse.Name, result.Error)
 
-		sess.mu.Lock()
-		sess.messages = append(sess.messages, chat.Message{
-			Role:    "user",
-			Content: fmt.Sprintf("[Tool error for %s]: %s\nReview your parameters and try again.", toolUse.Name, result.Error),
-		})
-		sess.mu.Unlock()
-
-		return "ERROR: " + result.Error, true, nil
+		appendToolResult(sess, toolUse.ID, toolUse.Name,
+			s.toolErrorForModel(toolUse.Name, tool, result.Error)+"\nReview your parameters and try again.", false)
+		return "ERROR: " + result.Error, false, nil
 	}
 
 	s.metrics.toolCallsTotal.WithLabelValues(toolUse.Name, "success").Inc()
@@ -457,15 +534,23 @@ func executeToolCall(
 	// Truncate oversized results to protect the LLM context window.
 	// Full content is stored in the session cache; the LLM can retrieve
 	// subsequent pages via the read_tool_result per-session tool.
-	paged := maybePageResult(sess, toolUse.Name, result.Content)
+	// Untrusted results are wrapped for the model; paged stays plain for the UI.
+	paged, forModel := s.presentToolResult(sess, toolUse.Name, tool, result.Content)
 
-	// Append tool result as user message for next LLM iteration.
-	sess.mu.Lock()
-	sess.messages = append(sess.messages, chat.Message{
-		Role:    "user",
-		Content: fmt.Sprintf("[Tool result for %s]: %s", toolUse.Name, paged),
-	})
-	sess.mu.Unlock()
+	// Append the tool result for the next LLM iteration.
+	appendToolResult(sess, toolUse.ID, toolUse.Name, forModel, true)
 
 	return paged, true, nil
+}
+
+// runTool executes a tool and turns a panic inside it into an error, so one
+// faulty tool can't take down the session.
+func runTool(ctx context.Context, tool skills.Tool, params json.RawMessage) (result skills.ToolResult, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			logging.Errorf("agentd: tool %s panicked: %v\n%s", tool.Name(), r, debug.Stack())
+			err = fmt.Errorf("tool panicked: %v", r)
+		}
+	}()
+	return tool.Execute(ctx, params)
 }

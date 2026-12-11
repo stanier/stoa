@@ -20,6 +20,9 @@ const (
 	// 50 KB ≈ 12,500 tokens — large enough for most tool responses, small
 	// enough to avoid consuming the entire context window in a single turn.
 	maxToolResultBytes = 50 * 1024
+
+	// pageNoticePrefix starts the truncation notice maybePageResult adds.
+	pageNoticePrefix = "[RESULT TRUNCATED: "
 )
 
 // ReadToolResultTool lets the LLM retrieve a specific page of a large tool
@@ -73,7 +76,7 @@ func (t *ReadToolResultTool) Execute(_ context.Context, params json.RawMessage) 
 	if !ok {
 		return skills.ToolResult{
 			Success: false,
-			Error:   fmt.Sprintf("no cached result with id %q (it may have been cleared by compaction)", input.ID),
+			Error:   fmt.Sprintf("no cached result with id %q (it was cleared by compaction or a session reload); call the original tool again", input.ID),
 		}, nil
 	}
 
@@ -127,7 +130,7 @@ func maybePageResult(sess *Session, toolName, content string) string {
 
 	page1 := content[:maxToolResultBytes]
 	notice := fmt.Sprintf(
-		"[RESULT TRUNCATED: tool %q returned %d bytes (%d pages at %d bytes/page). "+
+		pageNoticePrefix+"tool %q returned %d bytes (%d pages at %d bytes/page). "+
 			"Showing page 1 of %d (bytes 1–%d).\n"+
 			"To read more: read_tool_result({\"id\": %q, \"page\": N}) for N = 2..%d.\n"+
 			"Consider whether targeted queries can avoid reading all pages.]\n\n",

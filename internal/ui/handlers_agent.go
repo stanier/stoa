@@ -96,6 +96,7 @@ func (m Model) handleAgentEvent(e agentproto.Event) (Model, tea.Cmd) {
 		m.streamingMsgIndex = -1
 		m.currentStreamMsg = m.currentStreamMsg[:0]
 		m.currentThinking = m.currentThinking[:0]
+		m.snapshotStableMessages() // drops it
 		m.updateViewport()
 		return m, m.updateTokenCountAsync()
 
@@ -130,6 +131,7 @@ func (m Model) handleAgentEvent(e agentproto.Event) (Model, tea.Cmd) {
 		m.streamingMsgIndex = len(m.messages) - 1
 		m.currentStreamMsg = m.currentStreamMsg[:0]
 		m.currentThinking = m.currentThinking[:0]
+		m.snapshotStableMessages()
 		m.updateViewport()
 		return m, waitForEvent(m.conn.Events())
 
@@ -151,6 +153,17 @@ func (m Model) handleAgentEvent(e agentproto.Event) (Model, tea.Cmd) {
 		mentionText := fmt.Sprintf("Tool %s ran: %s", e.PermMention.ToolName, e.PermMention.Description)
 		m.messages = append(m.messages, chat.NewSystemMessage(mentionText))
 		m.updateViewport()
+		return m, waitForEvent(m.conn.Events())
+
+	case agentproto.EventTypeStepBudget:
+		if e.StepBudget != nil {
+			note := fmt.Sprintf("Paused after %d steps", e.StepBudget.StepsUsed)
+			if e.StepBudget.OpenTasks > 0 {
+				note += fmt.Sprintf(" with %d open tasks", e.StepBudget.OpenTasks)
+			}
+			m.messages = append(m.messages, chat.NewSystemMessage(note+". Type /continue to keep going."))
+			m.updateViewport()
+		}
 		return m, waitForEvent(m.conn.Events())
 
 	case agentproto.EventTypeCompaction:
@@ -184,6 +197,21 @@ func (m Model) handleAgentEvent(e agentproto.Event) (Model, tea.Cmd) {
 
 // sendMessageToAgentD sends a user message to agentd and starts streaming.
 func (m Model) sendMessageToAgentD(content string) (Model, tea.Cmd) {
+	return m.startAgentDTurn(agentproto.ClientMessage{
+		Type:        agentproto.MessageTypeSendMessage,
+		SendMessage: &agentproto.SendMessagePayload{Content: content},
+	})
+}
+
+// continueAgentD asks agentd to resume a turn that stopped at its step
+// budget. It is what /continue does in remote mode.
+func (m Model) continueAgentD() (Model, tea.Cmd) {
+	return m.startAgentDTurn(agentproto.ClientMessage{Type: agentproto.MessageTypeContinue})
+}
+
+// startAgentDTurn sends msg, which starts a turn, and shows the streaming
+// placeholder for the reply.
+func (m Model) startAgentDTurn(msg agentproto.ClientMessage) (Model, tea.Cmd) {
 	if m.conn == nil {
 		m.messages = append(m.messages, chat.NewSystemMessage("Error: not connected to agentd"))
 		m.updateViewport()
@@ -196,14 +224,12 @@ func (m Model) sendMessageToAgentD(content string) (Model, tea.Cmd) {
 	m.isStreaming = true
 	m.currentStreamMsg = m.currentStreamMsg[:0]
 	m.currentThinking = m.currentThinking[:0]
+	m.snapshotStableMessages()
 	m.updateViewport()
 
 	conn := m.conn
 	cmd := func() tea.Msg {
-		if err := conn.Send(agentproto.ClientMessage{
-			Type:        agentproto.MessageTypeSendMessage,
-			SendMessage: &agentproto.SendMessagePayload{Content: content},
-		}); err != nil {
+		if err := conn.Send(msg); err != nil {
 			return agentDisconnectedMsg{err: err}
 		}
 		return waitForEvent(conn.Events())()

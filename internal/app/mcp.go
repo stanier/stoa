@@ -24,6 +24,11 @@ type MCPSetupOptions struct {
 	// been registered. toolCount is 0 on error. May be nil.
 	OnComplete func(toolCount int)
 
+	// OnLateTools is called (from a background goroutine) after the tools of
+	// a server that was down at start-up have been registered, once it
+	// connects. May be nil.
+	OnLateTools func(server string, toolCount int)
+
 	// ConnectTimeout overrides the default 15-second MCP connection timeout.
 	ConnectTimeout time.Duration
 }
@@ -43,6 +48,31 @@ func SetupMCPManager(cfg *config.Config, registry *skills.Registry, opts MCPSetu
 
 	mcpManager := mcp.NewServerManager(cfg.MCP)
 
+	register := func(tools []skills.Tool) {
+		for _, tool := range tools {
+			if mcpTool, ok := tool.(*mcp.MCPToolAdapter); ok && opts.PermChecker != nil {
+				tool = mcp.NewPermissionAwareMCPTool(
+					mcpTool,
+					opts.PermChecker,
+					opts.AuditLogger,
+					mcpTool.ServerName(),
+					opts.PermReqChan,
+					opts.PermMentionChan,
+				)
+			}
+			registry.RegisterTool(tool)
+		}
+	}
+
+	// A server that was down at start-up is retried in the background; its
+	// tools are registered when it first connects.
+	mcpManager.SetLateToolsHandler(func(server string, tools []skills.Tool) {
+		register(tools)
+		if opts.OnLateTools != nil {
+			opts.OnLateTools(server, len(tools))
+		}
+	})
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
@@ -59,28 +89,7 @@ func SetupMCPManager(cfg *config.Config, registry *skills.Registry, opts MCPSetu
 			}
 			return
 		}
-
-		if opts.PermChecker != nil {
-			for _, tool := range tools {
-				if mcpTool, ok := tool.(*mcp.MCPToolAdapter); ok {
-					permTool := mcp.NewPermissionAwareMCPTool(
-						mcpTool,
-						opts.PermChecker,
-						opts.AuditLogger,
-						mcpTool.ServerName(),
-						opts.PermReqChan,
-						opts.PermMentionChan,
-					)
-					registry.RegisterTool(permTool)
-				} else {
-					registry.RegisterTool(tool)
-				}
-			}
-		} else {
-			for _, tool := range tools {
-				registry.RegisterTool(tool)
-			}
-		}
+		register(tools)
 
 		logging.Infof("Registered %d MCP tools", len(tools))
 		if opts.OnComplete != nil {

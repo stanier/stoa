@@ -39,6 +39,16 @@ type Config struct {
 
 	Gateway GatewayConfig `mapstructure:"gateway"`
 
+	// Speech models for transcription and text-to-speech (agentd).
+	Speech SpeechConfig `mapstructure:"speech"`
+
+	// ToolOutput controls how tool results are marked before the model sees them.
+	ToolOutput ToolOutputConfig `mapstructure:"tool_output"`
+
+	// Hooks configures external commands that can allow, block or rewrite
+	// tool calls before they run (agentd only).
+	Hooks HooksConfig `mapstructure:"hooks"`
+
 	// Runtime flags (not from config file)
 	EnableConnectorsFlag bool   // Set by --enable-connectors flag
 	LoadedFrom           string // Path of the config file that was loaded; empty if none found
@@ -155,6 +165,12 @@ type AgentdConfig struct {
 	// Empty string disables persistence.
 	SessionDir string `mapstructure:"session_dir"`
 
+	// IdleSessionTTL is how long a Postgres-backed session may sit unused (no
+	// connection, no request, no running turn) before agentd drops it from
+	// memory. It is loaded again from Postgres on next use. Zero means the
+	// default (1h); a negative value keeps every session in memory.
+	IdleSessionTTL time.Duration `mapstructure:"idle_session_ttl"`
+
 	// SquidConfPath is the filesystem path where agentd writes the generated squid.conf.
 	// Should match the bind-mount source path in docker-compose.yml.
 	// Empty string disables squid config generation.
@@ -165,6 +181,48 @@ type AgentdConfig struct {
 	// Example: "http://apikeyd:8889"
 	// When empty, apikeyd-based key validation is disabled.
 	APIKeydURL string `mapstructure:"apikeyd_url"`
+
+	// MaxSteps is how many LLM calls (each usually followed by one tool call)
+	// one turn may make before agentd pauses it and asks the client to
+	// continue. 0 means DefaultAgentdMaxSteps. A persona's max_steps or a
+	// session's own max_steps take precedence.
+	MaxSteps int `mapstructure:"max_steps"`
+
+	// MaxStepsLimit caps any step budget, including one a client asks for when
+	// it creates a session. 0 means DefaultAgentdMaxStepsLimit.
+	MaxStepsLimit int `mapstructure:"max_steps_limit"`
+
+	// TurnTimeout bounds one turn (one user message or one continue) in wall
+	// time. 0 means DefaultAgentdTurnTimeout.
+	TurnTimeout time.Duration `mapstructure:"turn_timeout"`
+
+	// DisableTaskList turns off the built-in task_list tool and the task list
+	// reminder that agentd shows the model on every call.
+	DisableTaskList bool `mapstructure:"disable_task_list"`
+
+	// ClearToolResults hides old tool results from the model once a
+	// conversation grows large. Off unless TriggerTokens is set.
+	ClearToolResults ClearToolResultsConfig `mapstructure:"clear_tool_results"`
+}
+
+// ClearToolResultsConfig controls tool-result clearing, a lighter step than
+// compaction: when the history sent to the model passes TriggerTokens, agentd
+// replaces the oldest tool results with a short placeholder in what it sends,
+// keeping the newest Keep results whole. The stored history is not changed.
+// Each time it clears, it clears at least ClearAtLeast tokens, so the cleared
+// part of the history changes rarely and prompt caching keeps working.
+type ClearToolResultsConfig struct {
+	// TriggerTokens is the estimated history size, in tokens, above which old
+	// tool results are cleared. 0 turns clearing off.
+	TriggerTokens int `mapstructure:"trigger_tokens"`
+	// Keep is how many of the newest tool results are always sent whole.
+	// 0 means DefaultClearToolResultsKeep.
+	Keep int `mapstructure:"keep"`
+	// ClearAtLeast is the fewest tokens one clearing step removes; a step
+	// that can't clear this many waits. 0 means DefaultClearToolResultsAtLeast.
+	ClearAtLeast int `mapstructure:"clear_at_least"`
+	// ExcludeTools lists tools whose results are never cleared.
+	ExcludeTools []string `mapstructure:"exclude_tools"`
 }
 
 // TitlingConfig controls automatic conversation title generation.
@@ -225,6 +283,9 @@ type LLMProviderConfig struct {
 	Stop                 []string `mapstructure:"stop"`
 	EnableThinking       *bool    `mapstructure:"enable_thinking"`        // Anthropic native; OpenAI passed as extra body fields
 	ThinkingBudgetTokens *int     `mapstructure:"thinking_budget_tokens"` // Anthropic native; OpenAI passed as extra body fields
+	// PromptCaching marks prompt cache breakpoints (tools, system prompt and
+	// the latest message) on Anthropic requests. Default: on. Anthropic only.
+	PromptCaching *bool `mapstructure:"prompt_caching"`
 
 	// ModelCapabilities declares non-chat capabilities per model ID, e.g.
 	//   model_capabilities: { "LFM3-Omni-2B": [voice], "d1": [decision] }
@@ -321,6 +382,70 @@ type MCPServerConfig struct {
 	AllowedDomains []string                 `mapstructure:"allowed_domains"` // For Docker transport: restrict outbound to these domains via proxy (empty = allow all public)
 	ProxySubnet    string                   `mapstructure:"proxy_subnet"`    // For Docker transport: CIDR of the container's isolated network (e.g. "172.28.1.0/24"); enables proxy injection
 	Policies       []PermissionPolicyConfig `mapstructure:"policies"`        // Inline permission policies
+	// TrustedOutput marks this server's tool results as trusted, so they reach
+	// the model without the untrusted-output wrapper. Leave false for any
+	// server that returns text other people wrote (web, files, tickets, chat).
+	TrustedOutput bool `mapstructure:"trusted_output"`
+
+	// PassUserID sends the ID of the user each tool call acts for in the
+	// call's _meta ("stoa/user_id"), so a server such as mcp-memory can keep
+	// each user's data apart. Off by default: the ID goes only to servers
+	// that are trusted with it.
+	PassUserID bool `mapstructure:"pass_user_id"`
+}
+
+// ToolOutputConfig controls how tool results are presented to the model.
+//
+// By default every tool result except stoa's own bookkeeping tools (list_tools,
+// load_skill, the sub-agent tools, calculator) is wrapped in an
+// <untrusted_tool_output> block, and the system prompt tells the model that
+// text inside such a block is data, not instructions.
+type ToolOutputConfig struct {
+	// MarkUntrusted turns marking on or off. nil (unset) means on.
+	MarkUntrusted *bool `mapstructure:"mark_untrusted"`
+	// TrustedTools lists tool names or globs (e.g. "mcp_time_*") whose output
+	// is passed through unmarked.
+	TrustedTools []string `mapstructure:"trusted_tools"`
+	// UntrustedTools lists tool names or globs that are always marked. They
+	// win over TrustedTools and over an MCP server's trusted_output flag.
+	UntrustedTools []string `mapstructure:"untrusted_tools"`
+}
+
+// HooksConfig holds external hook commands.
+type HooksConfig struct {
+	// PreToolUse hooks run, in order, before every tool call that passed the
+	// session's tool allowlist and before the permission check. Each can allow
+	// the call, deny it with a reason the model sees, or rewrite its arguments.
+	PreToolUse []ToolHookConfig `mapstructure:"pre_tool_use"`
+}
+
+// ToolHookConfig is one external pre-tool-use hook.
+//
+// The command is run directly (no shell) with a JSON request on stdin:
+//
+//	{"event":"pre_tool_use","session_id":"...","user_id":"...",
+//	 "tool_name":"...","tool_use_id":"...","server_name":"...","arguments":{...}}
+//
+// It answers with its exit status and, optionally, JSON on stdout:
+//   - exit 0, no output: allow
+//   - exit 0, {"decision":"allow"|"deny","reason":"...","arguments":{...}}:
+//     allow, deny with reason, or allow with replacement arguments
+//   - exit 2: deny; stderr (trimmed) is the reason
+//   - anything else, a timeout or unparseable output: an error, which denies
+//     the call unless FailOpen is set
+type ToolHookConfig struct {
+	// Name labels the hook in logs and metrics. Defaults to the command path.
+	Name string `mapstructure:"name"`
+	// Matcher is a Go regular expression matched against the tool name.
+	// Empty matches every tool.
+	Matcher string `mapstructure:"matcher"`
+	// Command is the program and its arguments.
+	Command []string `mapstructure:"command"`
+	// Timeout bounds one run. Default 10s.
+	Timeout time.Duration `mapstructure:"timeout"`
+	// FailOpen lets the call proceed when the hook errors or times out.
+	// Default false: a broken hook blocks the call.
+	FailOpen bool `mapstructure:"fail_open"`
 }
 
 // VolumeConfig represents a Docker volume mount
@@ -504,6 +629,8 @@ type PersonaConfig struct {
 	MaxConcurrentTasks      int      `mapstructure:"max_concurrent_tasks"`
 	ThinkingStyle           string   `mapstructure:"thinking_style"`           // fast, deep, creative, precise
 	CommunicationPreference string   `mapstructure:"communication_preference"` // verbose, terse, silent
+	// MaxSteps overrides agentd.max_steps for sessions using this persona.
+	MaxSteps int `mapstructure:"max_steps"`
 }
 
 // Default values
@@ -523,6 +650,15 @@ const (
 	DefaultCompactionThreshold  = 80000
 	DefaultCompactionStrategy   = "sliding_window"
 	DefaultCompactionKeepRecent = 10
+
+	// agentd long-running turn defaults
+	DefaultAgentdMaxSteps      = 10
+	DefaultAgentdMaxStepsLimit = 200
+	DefaultAgentdTurnTimeout   = 5 * time.Minute
+
+	// agentd.clear_tool_results defaults
+	DefaultClearToolResultsKeep    = 3
+	DefaultClearToolResultsAtLeast = 5000
 )
 
 // Load loads configuration from file and environment variables
@@ -639,6 +775,7 @@ func Load() (*Config, error) {
 
 	// Bind agentd environment variables
 	v.BindEnv("agentd.session_dir", "AGENTD_SESSION_DIR")
+	_ = v.BindEnv("agentd.idle_session_ttl", "AGENTD_IDLE_SESSION_TTL")
 	v.BindEnv("agentd.squid_conf_path", "AGENTD_SQUID_CONF_PATH")
 	v.BindEnv("agentd.apikeyd_url", "AGENTD_APIKEYD_URL")
 	v.BindEnv("mcp.proxy_address", "MCP_PROXY_ADDRESS")

@@ -107,6 +107,7 @@ podman-compose up -d
 - [docs/SETUP.md](docs/SETUP.md) — Installation and configuration
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Detailed architecture notes
 - [docs/PERMISSIONS.md](docs/PERMISSIONS.md) — Permission system reference
+- [docs/TOOL_SAFETY.md](docs/TOOL_SAFETY.md) — Untrusted tool output marking and pre-tool-use hooks
 - [docs/CONTAINERIZATION.md](docs/CONTAINERIZATION.md) — Container and Podman reference
 - [docs/ZULIP_SERVER.md](docs/ZULIP_SERVER.md) — Zulip bridge setup
 - [docs/SLACK_BRIDGE.md](docs/SLACK_BRIDGE.md) — Slack bridge setup

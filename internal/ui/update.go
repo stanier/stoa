@@ -262,6 +262,11 @@ func (m *Model) streamFromLLM() <-chan llm.StreamChunk {
 
 	for i, msg := range m.messages {
 		if msg.Role == chat.RoleSummary || msg.Role == chat.RoleNote {
+			// The compaction summary goes to the model as a user message;
+			// notes and compaction notices stay on screen only.
+			if forModel, ok := chat.ForModel(msg); ok {
+				apiMessages = append(apiMessages, forModel)
+			}
 			continue
 		}
 		if msg.Role == chat.RoleSystem && m.respondingToZulip {
@@ -272,7 +277,7 @@ func (m *Model) streamFromLLM() <-chan llm.StreamChunk {
 			continue
 		}
 		if msg.Role == chat.RoleTool {
-			apiMsg := chat.NewUserMessage(fmt.Sprintf("[Tool result for %s]: %s", msg.ToolName, msg.Content))
+			apiMsg := chat.NewUserMessage(fmt.Sprintf("[Tool result for %s]: %s", msg.ToolName, m.toolResultForModel(msg.ToolName, msg.Content)))
 			apiMessages = append(apiMessages, apiMsg)
 		} else {
 			apiMessages = append(apiMessages, msg)
@@ -297,11 +302,27 @@ func (m *Model) mockResponse(userMsg string) tea.Cmd {
 }
 
 
+// snapshotStableMessages renders every message before the streaming one
+// into stableRenderedCache, so chunk updates re-render only the message being
+// streamed. Call it when a stream starts, after a step adds messages, and
+// after anything that changes how earlier messages render (resize, expanding
+// a tool result). Outside a stream it drops the snapshot.
+func (m *Model) snapshotStableMessages() {
+	if !m.isStreaming || m.streamingMsgIndex < 0 || m.streamingMsgIndex >= len(m.messages) {
+		m.stableRenderedCache = ""
+		m.stableCacheCount = 0
+		return
+	}
+	m.stableCacheCount = m.streamingMsgIndex
+	m.stableRenderedCache = m.renderConversationMessages(m.messages[:m.stableCacheCount], true)
+}
+
 func (m *Model) updateViewport() {
 	var content string
 	if m.viewingAgentID != "" {
 		content = m.renderAgentConversation(m.viewingAgentID)
-	} else if m.isStreaming && m.stableRenderedCache != "" && m.streamingMsgIndex == m.stableCacheCount {
+	} else if m.isStreaming && m.stableRenderedCache != "" && m.streamingMsgIndex == m.stableCacheCount &&
+		len(m.messages) == m.streamingMsgIndex+1 {
 		// Fast path: during streaming, only re-render the single in-progress
 		// message and concatenate with the pre-rendered stable prefix.
 		content = m.stableRenderedCache + m.renderSingleMessage(m.streamingMsgIndex)
@@ -466,7 +487,7 @@ func performCompaction(m *Model) tea.Cmd {
 			return compactionErrorMsg{err: err}
 		}
 
-		summary := chat.NewSummaryMessage("Conversation compacted. Earlier messages summarized.")
+		summary := chat.NewSummaryMessage(chat.CompactedTUINotice)
 		return compactionDoneMsg{
 			newMessages: newMessages,
 			summary:     summary,

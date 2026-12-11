@@ -164,8 +164,9 @@ type AnthropicContentBlock struct {
 	Name      string          `json:"name,omitempty"`
 	Input     json.RawMessage `json:"input,omitempty"`
 	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   json.RawMessage `json:"content,omitempty"` // for tool_result
-	Source    json.RawMessage `json:"source,omitempty"`  // for image blocks
+	IsError   bool            `json:"is_error,omitempty"` // for tool_result
+	Content   json.RawMessage `json:"content,omitempty"`  // for tool_result
+	Source    json.RawMessage `json:"source,omitempty"`   // for image blocks
 }
 
 // AnthropicTool describes a callable tool.

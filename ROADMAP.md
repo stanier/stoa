@@ -15,60 +15,38 @@ Outstanding work, known issues, and decision-blocked items. Contributions welcom
 
 ## Performance
 
-### Batch DB inserts instead of per-row
-**File:** `internal/agentdb/messages.go:16-30`
+Long-running agentd sessions (Dec 2026). The earlier hot-path items (batched
+message inserts, a shared HTTP client for token counting, no token-count call
+or history copy per LLM iteration, thinking text in one builder, short-lock ACP
+run cleanup that stops with the server, one reconnect goroutine per MCP server)
+are done. Also done:
 
-Messages are inserted one-at-a-time in a loop, producing N round-trips to the database per save. Should be replaced with a multi-value `INSERT` to batch all rows in a single query.
-
-### Reuse HTTP client in token counter
-**File:** `internal/compaction/api_token_counter.go:100`
-
-A new `http.Client` is created on every call to `CountMessages()`. Should be a package-level singleton with connection pooling.
-
-### Token counting blocks the hot path
-**File:** `internal/agentd/loop.go:336-349`
-
-`maybeAutoCompact` makes a synchronous HTTP call to count tokens after every message, stalling the agent loop. Should be made async (goroutine + result channel) or results should be cached and reused within a turn.
-
-### Message history copied on every LLM call
-**File:** `internal/agentd/loop.go:84-85`
-
-The full `sess.messages` slice is copied on every LLM iteration. For long conversations this is an increasingly expensive O(n) allocation in the hot path. Consider a read-only view or copy-on-write approach.
-
-### ACP run cleanup holds lock for full loop
-**File:** `internal/agentd/server.go:169-188`
-
-The background cleanup goroutine holds `acpRunsMu` for its entire sweep over all runs. Under load this blocks all run access for the duration. Should snapshot the run list under a short lock, then process outside of it.
-
-### Cleanup goroutine has no shutdown
-**File:** `internal/agentd/server.go:169-188`
-
-The background cleanup ticker goroutine has no cancellation signal. It leaks after the server stops. Needs a context or done channel wired to the server's shutdown path.
-
-### MCP reconnect goroutine leak
-**File:** `internal/mcp/manager.go:152-197`
-
-`scheduleReconnect` spawns a new goroutine on every server failure with no deduplication guard. Repeated failures produce unbounded goroutines. Should use exponential backoff with a single timer per server.
-
-### Double-lock / thundering herd on auth cache
-**File:** `cmd/discord-bridge/bridge.go:169-174`
-
-Auth status is checked under lock, released, then an API call is made, then re-locked to write the result. Multiple goroutines racing on a cache miss all make the API call simultaneously. A `singleflight` or in-flight flag would prevent the thundering herd.
+- **Saved history stays in step after compaction, clear and restore.** Rewrites
+  replace the stored history in one transaction instead of appending at seq
+  numbers that already exist, which silently dropped every later message.
+- **MCP tools keep working after a reconnect**, and the reconnect dials outside
+  the manager lock with a timeout. HTTP (SSE) servers no longer lose their
+  stream when the start-up connect timeout ends.
+- **MCP servers that are down at start-up** are retried with backoff and their
+  tools registered when they come up. Servers connect in parallel.
+- **One running turn per session**, shared by every WebSocket and the local
+  client, so two tabs (or two ACP runs) can't run two agent loops on one history. A dead
+  WebSocket writer stops after the first failed send instead of logging per chunk.
+- **Idle sessions leave memory.** With Postgres, start-up no longer loads every
+  session and its messages; sessions load on first use, the session list reads
+  Postgres (message counts included), and a session unused for
+  `agentd.idle_session_ttl` (default 1h) is saved and dropped again.
+- **Old tool results can be cleared** from what the model is sent once the
+  history passes `agentd.clear_tool_results.trigger_tokens` (off by default),
+  keeping the stored history whole.
+- **Bridge auth lookups**: concurrent cache misses for one user share one authd
+  request, expired entries are pruned, and identifiers are URL-escaped (a
+  plus-addressed email used to arrive at authd with a space).
 
 ### Full re-render on every viewport update
 **File:** `internal/ui/view.go` (markdown rendering)
 
 Markdown parsing and styling runs on every chunk update with no dirty flag or render cache. For long responses this is wasted CPU.
-
-### String concatenation in thinking accumulator
-**File:** `internal/agentd/loop.go:161-165`
-
-`finalThinking += "\n" + iterThinkingStr` re-allocates the string on every iteration. A single `strings.Builder` maintained across the turn would eliminate repeated allocations.
-
-### Message filter pre-allocates worst-case
-**File:** `internal/agentd/handlers.go:468-473`
-
-Allocates a full-length slice when filtering system messages from a list. Minor overhead in a request-handling path. Could allocate conservatively or use `slices.DeleteFunc`.
 
 ### Redundant line-count calls in view rendering
 **File:** `internal/ui/view.go`
@@ -90,42 +68,20 @@ Slice appends without pre-allocated capacity cause repeated reallocations during
 
 `float64 → int64` type assertion normalizes JSON IDs on every response. Normalize at send time instead.
 
-### Non-blocking permission response channel send
-**File:** `internal/ui/handlers.go`
-
-Non-blocking send to the permission response channel silently drops the response if no receiver is ready (e.g., permission prompt was closed before the user responded). Should block or log the drop explicitly.
-
 ---
 
 ## Security Hardening
 
-What's already in place: rootless Podman, non-root container users, CapDrop ALL, no-new-privileges, ReadonlyRootfs, IPC isolation, swap disabled, PID limits, network split (internal MCP / agent-external), mcp-shell on isolated `mcp-shell-net` with squid egress, permission policy system, SSRF protection, tool result pagination (50KB cap), filesystem/shell path traversal protection.
+What's already in place: rootless Podman, non-root container users, CapDrop ALL, no-new-privileges, ReadonlyRootfs, IPC isolation, swap disabled, PID limits, network split (internal MCP / agent-external), mcp-shell on isolated `mcp-shell-net` with squid egress, permission policy system, SSRF protection, tool result pagination (50KB cap), filesystem/shell path traversal protection, Landlock filesystem sandbox for mcp-filesystem and mcp-shell.
 
-### Landlock filesystem sandboxing ⚠️ stalled
+### Landlock filesystem sandboxing ✅ done
 
-Previous attempt stalled on `go get github.com/landlock-lsm/go-landlock` timing out.
+`mcp-filesystem` and `mcp-shell` restrict themselves with Landlock at startup (`internal/mcpserver/sandbox`, `github.com/landlock-lsm/go-landlock` v0.11.2). filesystem gets its root read-write and nothing else; shell gets the workspace and `/tmp` read-write plus read-only system paths and `$HOME`, and every command it runs inherits the restriction. Kernels without Landlock degrade with a warning (`-sandbox=best-effort`, the default) or refuse to start (`-sandbox=required`). Details and flags: `docs/CONTAINERIZATION.md` → Landlock Sandbox.
 
-**Plan** (ready to implement once dep fetches):
-
-1. Add `github.com/landlock-lsm/go-landlock` to `go.mod`
-2. Create `internal/mcpserver/sandbox/landlock.go`:
-   ```go
-   // RestrictToPath restricts this process's filesystem access via Landlock.
-   // Uses BestEffort() so it degrades silently on kernels < 5.13.
-   func RestrictToPath(allowedRW string, extraROPaths ...string) error
-   ```
-3. `internal/mcpserver/filesystem/server.go` — call at startup, restrict to `s.rootDir` only
-4. `internal/mcpserver/shellserver/server.go` — restrict to `s.workspaceRoot` + broad read-only system paths
-
-Key API:
-```go
-landlock.V3.BestEffort().RestrictPaths(
-    landlock.RWDirs(allowedRW),
-    landlock.RODirs("/usr", "/lib", "/etc"),
-)
-```
-
-`BestEffort()` is required — without it the process fails to start on kernels < 5.13.
+Follow-ups:
+- Turn on `-sandbox=required` in `config/config.example.yaml` once deployments are confirmed on Landlock-capable kernels.
+- Consider Landlock for the other file-touching servers (`mcp-memory`, `mcp-knowledgebase`, `mcp-attachments`), which need their data directories plus whatever their libraries read.
+- Landlock network rules (TCP/UDP ports) are deliberately not used: egress stays with container networks and squid.
 
 ### seccomp for mcp-shell
 

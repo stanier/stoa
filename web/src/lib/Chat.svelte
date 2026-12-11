@@ -108,6 +108,7 @@
   let connected     = $state(false)
   let error         = $state(null)
   let permRequest   = $state(null)
+  let turnRunning   = $state(false)  // agentd is working on a turn this page started
   let pendingFiles  = $state([])
   let uploading     = $state(false)
   let fileInput     = null
@@ -206,6 +207,12 @@
       if (!res.ok) return
       const raw = await res.json()
       if (!Array.isArray(raw)) return
+      // Tool call inputs live on the assistant message that made the calls;
+      // index them by id so each tool result can show its parameters.
+      const callParams = new Map()
+      for (const m of raw) {
+        for (const c of m.tool_calls ?? []) callParams.set(c.id, c.input ?? null)
+      }
       messages = raw.flatMap(m => {
         switch (m.Role) {
           case 'user': {
@@ -223,6 +230,9 @@
             return [{ kind: 'user', content: text, attachments }]
           }
           case 'assistant': {
+            // A message that only made tool calls has no text to show; the
+            // calls appear as the tool results that follow it.
+            if (!m.Content && !m.Thinking && m.tool_calls?.length) return []
             return [{ kind: 'assistant', content: m.Content, thinking: m.Thinking ?? '', streaming: false,
               timestamp: m.CreatedAt ?? null, tokens: m.OutputTokens ?? null }]
           }
@@ -231,7 +241,7 @@
               kind:      'tool',
               toolName:  m.ToolName,
               toolUseId: m.ToolUseID,
-              params:    null,
+              params:    callParams.get(m.ToolUseID) ?? null,
               result:    m.Content,
               isError:   !m.ToolSuccess,
               pending:   false,
@@ -261,7 +271,7 @@
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     ws = new WebSocket(`${proto}://${location.host}/ws/${sessionId}`)
     ws.onopen  = () => { connected = true; error = null }
-    ws.onclose = () => { connected = false }
+    ws.onclose = () => { connected = false; turnRunning = false }
     ws.onerror = () => { error = 'Connection lost — reload to reconnect.' }
     ws.onmessage = ({ data }) => {
       try { handleEvent(JSON.parse(data)) } catch {}
@@ -300,6 +310,7 @@
           last.streaming = false
           messages = messages
         }
+        turnRunning = false
         scrollToBottom()
         break
       }
@@ -385,7 +396,26 @@
         break
       }
 
+      case 'step_budget': {
+        // The turn used its whole step budget while the model still wanted
+        // tools. Offer to continue; agentd resumes from the last tool result.
+        messages = [...messages, {
+          kind:      'step_budget',
+          steps:     ev.step_budget?.max_steps ?? 0,
+          openTasks: ev.step_budget?.open_tasks ?? 0,
+          continued: false,
+        }]
+        scrollToBottom()
+        break
+      }
+
       case 'error': {
+        if (ev.error?.message?.startsWith('turn cancelled')) {
+          // Stopped from this page; offer to pick the turn up again.
+          messages = [...messages, { kind: 'cancelled', continued: false }]
+          scrollToBottom()
+          break
+        }
         error = ev.error?.message ?? 'Unknown error'
         if (ev.error?.fatal) { connected = false; onSessionEnd?.() }
         break
@@ -460,11 +490,27 @@
     messages = [...messages, { kind: 'user', content: text || '', attachments: sentAttachments.map(f => ({ name: f.name, attachmentId: f.attachmentId, path: f.path, size: fmtSize(f.size) })) }]
     scrollToBottom()
     ws.send(JSON.stringify({ type: 'send_message', send_message: payload }))
+    turnRunning = true
     onSessionEnd?.()
   }
 
   function onKeydown(e) {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
+  }
+
+  function continueTurn(msg) {
+    if (!connected || msg.continued) return
+    msg.continued = true
+    messages = messages
+    ws.send(JSON.stringify({ type: 'continue' }))
+    turnRunning = true
+  }
+
+  // stopTurn cancels the turn agentd is working on. The history is kept, so
+  // Continue picks it up again.
+  function stopTurn() {
+    if (!connected || !turnRunning) return
+    ws.send(JSON.stringify({ type: 'cancel' }))
   }
 
   function respondPerm(approved) {
@@ -780,6 +826,14 @@
     text-align: center; max-width: 60%;
   }
 
+  .step-budget-notice { display: flex; align-items: center; gap: 0.5rem; justify-content: center; }
+  .continue-btn {
+    background: var(--accent); color: var(--bg); border: none;
+    border-radius: 5px; padding: 0.15rem 0.6rem; font-size: 0.75rem; font-weight: 500; cursor: pointer;
+  }
+  .continue-btn:hover { background: var(--accent-light); }
+  .continue-btn:disabled { opacity: 0.5; cursor: default; }
+
   .error-banner {
     background: var(--danger-bg); border-top: 1px solid var(--danger-btn-hover);
     color: var(--danger-light); font-size: 0.85rem; padding: 0.5rem 1.25rem; flex-shrink: 0;
@@ -860,6 +914,12 @@
   }
   button.send:hover:not(:disabled) { background: var(--accent-light); }
   button.send:disabled { opacity: 0.4; cursor: not-allowed; }
+  button.stop {
+    background: none; color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+    padding: 0 1rem; font-size: 0.9rem; cursor: pointer; align-self: flex-end; height: 42px;
+  }
+  button.stop:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  button.stop:disabled { opacity: 0.4; cursor: not-allowed; }
 
   button.attach.mic.active { color: var(--bg); background: var(--accent); border-color: var(--accent); }
   .voice-mark { font-size: 0.75rem; opacity: 0.7; margin-right: 0.3rem; }
@@ -1004,6 +1064,30 @@
           <DecisionResult entry={msg.entry} />
         </div>
 
+      {:else if msg.kind === 'step_budget'}
+        <div class="msg-compaction">
+          <div class="compaction-notice step-budget-notice">
+            Paused after {msg.steps} steps{#if msg.openTasks} · {msg.openTasks} open {msg.openTasks === 1 ? 'task' : 'tasks'}{/if}
+            {#if msg.continued}
+              · continuing
+            {:else}
+              <button class="continue-btn" onclick={() => continueTurn(msg)} disabled={!connected}>Continue</button>
+            {/if}
+          </div>
+        </div>
+
+      {:else if msg.kind === 'cancelled'}
+        <div class="msg-compaction">
+          <div class="compaction-notice step-budget-notice">
+            Stopped
+            {#if msg.continued}
+              · continuing
+            {:else}
+              <button class="continue-btn" onclick={() => continueTurn(msg)} disabled={!connected}>Continue</button>
+            {/if}
+          </div>
+        </div>
+
       {:else if msg.kind === 'compaction'}
         <div class="msg-compaction">
           <div class="compaction-notice">
@@ -1082,6 +1166,11 @@
         onclick={() => { voiceOn = !voiceOn }}
         title={voiceOn ? 'End voice mode' : 'Talk to this model (voice mode)'}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>
+      </button>
+    {/if}
+    {#if turnRunning}
+      <button class="stop" onclick={stopTurn} disabled={!connected} title="Stop this turn (Continue picks it up again)">
+        Stop
       </button>
     {/if}
     <button class="send" onclick={send}

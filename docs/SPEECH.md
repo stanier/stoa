@@ -104,12 +104,48 @@ Upstream request counts and durations land in the existing
   audio (transcription uploads and chat `input_audio`) and the upstream it
   is going to, and can block the request. Nothing registers one yet.
 
+## Speech in agentd sessions
+
+agentd calls these endpoints through the provider named by `speech.provider`
+(see `config/config.example.yaml`), always with the signed-in user's own
+`stoa-infgw_*` key, so the gateway's limits, metrics and hooks apply.
+
+- **Audio attachments.** The web upload accepts mp3, wav, m4a, ogg, webm and
+  flac (checked by content, not just by name). When the message is sent,
+  webd reads the file, deletes the upload, and passes the bytes to agentd,
+  which transcribes them. The transcript goes into the user message as
+  `[Transcript of audio file NAME]` followed by the text, and is recorded on
+  the message (`transcripts`, stored as an `audio` part with the name,
+  duration and transcript). The audio is never stored. A file that cannot
+  be transcribed leaves a note in the message instead.
+- **Dictation, read-aloud and voices.** agentd serves `GET /speech` (what is
+  configured), `POST /speech/transcriptions` (multipart `file`, optional
+  `language` and `prompt`), `POST /speech/audio` (`{"input", "voice",
+  "format", "speed", "instructions"}`, streamed back, not stored) and
+  `GET /speech/voices` (the upstream's list, else `speech.voices`). webd
+  proxies them at `/api/speech/...` and adds the user's key from the login
+  cookie. The web UI for these comes in a later change.
+- **Usage and budgets.** `token_usage` now has `unit` and `amount`. Speech
+  records `audio_seconds_in` (transcription) and `speech_characters`
+  (read-aloud); `usage_budgets` holds a daily and monthly limit per user
+  and unit, checked before each call (HTTP 429 when spent; fails open if
+  the database errors). `/sessions/usage` lists the units.
+- **Images in Postgres.** Message parts are stored in
+  `agentd_messages.parts`. Images are kept as attachment references, never
+  as base64; when a restored session next runs, agentd reads them back from
+  the attachment store (`ATTACHMENT_SECRET` and `GARAGE_S3_*`). An image it
+  cannot read becomes a note in the message, so the model knows it was
+  there.
+- An audio upload that is never sent stays in the bucket; nothing cleans
+  it up yet. A blanket bucket lifecycle rule is not a fix, because images
+  share the bucket and restored sessions read them back.
+
 ## Not done yet
 
 - Realtime (`/v1/realtime`) through the gateway; agentd's voice socket still
   dials llama.cpp directly.
-- agentd and the web app using these endpoints (dictation, read-aloud,
-  voice picker, audio attachments), usage units in agentd's budgets, and
-  typed message parts with audio stored as transcripts.
+- The web UI: dictation button, read-aloud, voice picker, and showing
+  transcripts on messages. A `speak` tool waits on that player.
+- Budget editing: `usage_budgets` rows are set in the database for now.
 - Reading voices from llama.cpp's `/props`; configure `voices` instead.
 - Transcoding to compressed formats.

@@ -123,8 +123,10 @@ func (s *Server) handleRunCommand(ctx context.Context, args map[string]interface
 
 	// Split the command into argv using whitespace. This is NOT a security
 	// boundary — an argv[0] that points to a malicious binary still executes.
-	// The actual security boundary is the container this server runs inside;
-	// do not deploy shellserver outside of an isolated container.
+	// The actual security boundary is the container this server runs inside,
+	// plus the Landlock sandbox cmd/mcp-shell applies at startup (see
+	// internal/mcpserver/sandbox); do not deploy shellserver outside of an
+	// isolated container.
 	argv := strings.Fields(command)
 	if len(argv) == 0 {
 		return mcpserver.ErrorResult("command is empty after parsing"), nil

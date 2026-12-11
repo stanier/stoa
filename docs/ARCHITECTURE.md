@@ -217,6 +217,8 @@ type Session struct {
 
 Auto-triggered after each turn when estimated token count exceeds `compaction.compact_threshold` (default 80k). The compactor summarises older messages and replaces them with a `SummaryMessage`, then emits `EventTypeCompaction` so the TUI can show a notice. Manual trigger via `POST /sessions/{id}/compact`.
 
+Before compaction is needed, old tool results can be cleared from what the model is sent (`internal/agentd/toolclear.go`): once the history passes `agentd.clear_tool_results.trigger_tokens`, the oldest successful results become their first line and a note, keeping the newest `keep` and every error whole. The stored history keeps them. The cleared part grows by at least `clear_at_least` tokens at a time and then holds, so the request start stays the same between clears and prompt caches keep hitting. It is off by default; see `docs/LONG_RUNNING_SESSIONS.md`.
+
 ### Persistence
 
 | Mode | Mechanism |
@@ -224,6 +226,8 @@ Auto-triggered after each turn when estimated token count exceeds `compaction.co
 | In-memory only | Default; sessions lost on restart |
 | Filesystem | `AGENTD_SESSION_DIR`: one JSON file per session, loaded on startup |
 | Postgres | `AGENTD_DATABASE_URL`: `sessions` + `messages` tables; written after each turn |
+
+With Postgres, sessions load on first use rather than at start-up, and a session unused for `AGENTD_IDLE_SESSION_TTL` (default `1h`, negative to disable) is dropped from memory and loaded again on next use. Compaction, clear and restore replace the stored history as a whole.
 
 ---
 

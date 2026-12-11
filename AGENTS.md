@@ -6,6 +6,33 @@ See `CONTRIBUTING.md` for the full developer guide: build commands, provider con
 
 ---
 
+## Startup routine for coding sessions
+
+Long tasks on stoa span many sessions that start with no memory of earlier
+ones. Start every session this way, before changing code:
+
+1. Run `scripts/agent-init.sh`. It shows the branch and recent commits,
+   builds everything, runs the core unit tests and an end-to-end smoke check,
+   and lists features that don't pass yet. If it fails, fixing that comes
+   first: don't build new work on a broken tree.
+2. Read the newest entries in `docs/agent/progress.md` and `git log`.
+3. Pick one thing to do, preferably a `passes: false` feature in
+   `docs/agent/features.json` or the "Next" item in progress.md, and work on
+   just that.
+
+While working:
+
+- Prove behaviour end to end, not only with unit tests: add or extend a test
+  in `e2e/` (see `e2e/README.md`) and run `make e2e`.
+- Commit in small steps with messages that say why.
+- Flip a feature to `passes: true` only when an e2e test in `verified_by`
+  runs green for it. Never delete or weaken a feature or a check to make the
+  list look done; a known bug stays as a `knownBug(...)` check.
+
+Before you stop, add a short entry at the top of `docs/agent/progress.md`:
+what changed, what you verified and how, what's broken or left, and the next
+step. Leave the tree building and `make test` and `make e2e` passing.
+
 ## Quick Reference
 
 **Bubbletea Message Types** (`internal/ui/messages.go`):
@@ -25,6 +52,7 @@ See `CONTRIBUTING.md` for the full developer guide: build commands, provider con
 - `EventTypePermRequest` - Client must respond via `perm_response` ClientMessage
 - `EventTypePermMention` - FYI: tool ran silently
 - `EventTypeCompaction` - History was compacted
+- `EventTypeStepBudget` - Turn stopped at its step budget (`step_budget: {steps_used, max_steps, open_tasks}`), just before `done`; the client may send `continue`
 - `EventTypeError` - Error; `Fatal: true` means session is over
 
 **agentd WebSocket protocol**:
@@ -33,7 +61,13 @@ See `CONTRIBUTING.md` for the full developer guide: build commands, provider con
 - `WS /sessions/:id/ws` → bidirectional JSON frames
   - Client sends: `{ "type": "send_message", "send_message": { "content": "..." } }`
   - Client sends: `{ "type": "perm_response", "perm_response": { "request_id": "...", "approved": true } }`
+  - Client sends: `{ "type": "continue" }` — resumes a turn that stopped at its step budget, with a fresh budget (error if the last message isn't the user's or a tool result)
+  - Client sends: `{ "type": "cancel" }` — stops the running turn; it ends with an error event starting `turn cancelled`, then `done`, and `continue` resumes it
   - webd sends the user's LLM key in the `X-Stoa-LLM-Key` header on connect. agentd never stores the key, so this is how a session gets it back after a restart; it is only accepted from the session's owner.
+
+**agentproto `SessionConfig.MaxSteps`**: Optional per-session step budget (LLM calls per turn). Precedence: session > persona `max_steps` > `agentd.max_steps` > 10, capped by `agentd.max_steps_limit` (default 200). `POST /sessions` returns 400 when it is negative or above the cap, and the embedded `LocalClient.CreateSession` returns an error.
+
+**agentd `task_list` tool**: Built in to every session unless `agentd.disable_task_list`. The model keeps a goal, tasks (each with a fixed `check` and a status; `done` needs evidence) and short progress notes. agentd shows the list to the model inside a `<session-state>` note sent as a final user message on each call, and it is persisted (`agentd_session_work` table in DB mode, `work` in session files) and carried across compaction. See `docs/LONG_RUNNING_SESSIONS.md`.
 
 **agentproto `SessionConfig.Source`**: Set to `"web"`, `"tui"`, `"zulip"`, `"slack"`, `"discord"`, `"matrix"`, or `"cli"` when creating sessions. Stored on the session and returned in `SessionInfo`. webd filters the sidebar to `source == "web"`.
 
