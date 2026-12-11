@@ -25,8 +25,10 @@ func offers(tool string) func(fakellm.Request) bool {
 	return func(r fakellm.Request) bool { return r.HasTool(tool) }
 }
 
-func contains(s string) func(fakellm.Request) bool {
-	return func(r fakellm.Request) bool { return r.Contains(s) }
+// resultFor matches a request that carries a result or error for tool, in
+// whichever form agentd sends tool results.
+func resultFor(tool string) func(fakellm.Request) bool {
+	return func(r fakellm.Request) bool { return r.HasToolResult(tool) }
 }
 
 func toolResults(tr turn) map[string][]agentproto.ToolResultEvent {
@@ -48,7 +50,7 @@ func TestAgentd_MCPToolRoundTrip(t *testing.T) {
 	llm.Script(
 		fakellm.Reply{Match: notRevealed(tool), ToolCalls: []fakellm.ToolCall{{Name: "list_tools"}}},
 		fakellm.Reply{Match: offers(tool), ToolCalls: []fakellm.ToolCall{{Name: tool, Arguments: `{"timezone":"America/New_York"}`}}},
-		fakellm.Reply{Match: contains("[Tool result for " + tool + "]"), Content: "It is time to ship."},
+		fakellm.Reply{Match: resultFor(tool), Content: "It is time to ship."},
 	)
 
 	id := a.createSession(agentproto.SessionConfig{})
@@ -79,8 +81,15 @@ func TestAgentd_MCPToolRoundTrip(t *testing.T) {
 	if len(reqs) != 3 {
 		t.Fatalf("model got %d requests, want 3", len(reqs))
 	}
-	if len(reqs[0].Tools) != 1 || reqs[0].Tools[0] != "list_tools" {
-		t.Errorf("first request should offer only list_tools, offered %v", reqs[0].Tools)
+	// Tools are hidden until the model calls list_tools. Session bookkeeping
+	// tools may be offered alongside it, but no MCP tools.
+	if !reqs[0].HasTool("list_tools") {
+		t.Errorf("first request does not offer list_tools; offered %v", reqs[0].Tools)
+	}
+	for _, name := range reqs[0].Tools {
+		if strings.HasPrefix(name, "mcp_") {
+			t.Errorf("first request offers %s before list_tools was called", name)
+		}
 	}
 	if !reqs[2].Contains(res[0].Result) {
 		t.Errorf("final model request does not include the tool output")
@@ -100,7 +109,7 @@ func TestAgentd_PermissionApproved(t *testing.T) {
 	llm.Script(
 		fakellm.Reply{Match: notRevealed(tool), ToolCalls: []fakellm.ToolCall{{Name: "list_tools"}}},
 		fakellm.Reply{Match: offers(tool), ToolCalls: []fakellm.ToolCall{{Name: tool, Arguments: string(args)}}},
-		fakellm.Reply{Match: contains("[Tool result for " + tool + "]"), Content: "Saved."},
+		fakellm.Reply{Match: resultFor(tool), Content: "Saved."},
 	)
 
 	id := a.createSession(agentproto.SessionConfig{})
@@ -149,7 +158,7 @@ func TestAgentd_PermissionDenied(t *testing.T) {
 	llm.Script(
 		fakellm.Reply{Match: notRevealed(tool), ToolCalls: []fakellm.ToolCall{{Name: "list_tools"}}},
 		fakellm.Reply{Match: offers(tool), ToolCalls: []fakellm.ToolCall{{Name: tool, Arguments: string(args)}}},
-		fakellm.Reply{Match: contains("[Tool error for " + tool + "]"), Content: "OK, I won't."},
+		fakellm.Reply{Match: resultFor(tool), Content: "OK, I won't."},
 	)
 
 	id := a.createSession(agentproto.SessionConfig{})
@@ -192,7 +201,7 @@ func TestAgentd_TwoToolCallsInOneResponse(t *testing.T) {
 			{Name: tool, Arguments: `{"timezone":"Asia/Tokyo"}`},
 			{Name: tool, Arguments: `{"timezone":"Europe/London"}`},
 		}},
-		fakellm.Reply{Match: contains("[Tool result for " + tool + "]"), Content: "Both clocks read."},
+		fakellm.Reply{Match: resultFor(tool), Content: "Both clocks read."},
 	)
 
 	id := a.createSession(agentproto.SessionConfig{})
@@ -205,13 +214,28 @@ func TestAgentd_TwoToolCallsInOneResponse(t *testing.T) {
 	if len(res) != 2 {
 		t.Fatalf("want both calls to run, got %d tool results: %+v", len(res), res)
 	}
-	offsets := map[string]bool{}
-	for _, r := range res {
-		offsets[clockOffset(t, r.Result)] = true
+	// They run in the order the model gave them.
+	for i, z := range []string{"Asia/Tokyo", "Europe/London"} {
+		checkClock(t, res[i].Result, z)
 	}
-	for _, z := range []string{"Asia/Tokyo", "Europe/London"} {
-		if !offsets[zoneOffset(t, z)] {
-			t.Errorf("no result in %s's offset; results %+v", z, res)
+	if tr.Done.FullContent != "Both clocks read." {
+		t.Errorf("final reply = %q (errors %v)", tr.Done.FullContent, tr.errors())
+	}
+	// The model's next request carries both results, in that order.
+	reqs := llm.Requests()
+	var seen []fakellm.ToolResult
+	for _, r := range reqs[len(reqs)-1].ToolResults() {
+		if r.Name == tool {
+			seen = append(seen, r)
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("model saw %d results for %s, want 2", len(seen), tool)
+	}
+	for i, r := range res {
+		first, _, _ := strings.Cut(r.Result, "\n")
+		if !strings.Contains(seen[i].Content, first) {
+			t.Errorf("model result %d = %q, want it to hold %q", i, seen[i].Content, first)
 		}
 	}
 	requireNoUnmatched(t, llm)

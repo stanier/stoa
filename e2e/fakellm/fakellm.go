@@ -64,10 +64,13 @@ type Reply struct {
 // Message is a simplified chat message from a recorded request. Content
 // parts other than text are dropped; tool calls are flattened to names.
 type Message struct {
-	Role       string
-	Content    string
-	ToolCalls  []string
-	ToolCallID string
+	Role    string
+	Content string
+	// ToolCalls holds the names of the tools an assistant message called,
+	// and ToolCallIDs their call IDs, in the same order.
+	ToolCalls   []string
+	ToolCallIDs []string
+	ToolCallID  string
 }
 
 // Request is one recorded chat completions request.
@@ -107,6 +110,53 @@ func (r Request) HasTool(name string) bool {
 func (r Request) Contains(s string) bool {
 	for _, m := range r.Messages {
 		if strings.Contains(m.Content, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// ToolResult is one tool result the model was sent.
+type ToolResult struct {
+	Name    string
+	CallID  string
+	Content string
+}
+
+// ToolResults returns the tool results in the request, in order. It reads
+// both encodings agentd has used: native "tool" messages answering an
+// assistant's tool_calls, and user messages starting "[Tool result for NAME]: "
+// or "[Tool error for NAME]: ".
+func (r Request) ToolResults() []ToolResult {
+	names := map[string]string{}
+	var out []ToolResult
+	for _, m := range r.Messages {
+		for i, id := range m.ToolCallIDs {
+			names[id] = m.ToolCalls[i]
+		}
+		switch m.Role {
+		case "tool":
+			out = append(out, ToolResult{Name: names[m.ToolCallID], CallID: m.ToolCallID, Content: m.Content})
+		case "user":
+			for _, prefix := range []string{"[Tool result for ", "[Tool error for "} {
+				rest, ok := strings.CutPrefix(m.Content, prefix)
+				if !ok {
+					continue
+				}
+				if name, content, ok := strings.Cut(rest, "]: "); ok {
+					out = append(out, ToolResult{Name: name, Content: content})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// HasToolResult reports whether the request holds a result (or error) for
+// the named tool.
+func (r Request) HasToolResult(name string) bool {
+	for _, tr := range r.ToolResults() {
+		if tr.Name == name {
 			return true
 		}
 	}
@@ -408,6 +458,7 @@ func parseRequest(raw []byte) (Request, error) {
 			Content    json.RawMessage `json:"content"`
 			ToolCallID string          `json:"tool_call_id"`
 			ToolCalls  []struct {
+				ID       string `json:"id"`
 				Function struct {
 					Name string `json:"name"`
 				} `json:"function"`
@@ -427,6 +478,7 @@ func parseRequest(raw []byte) (Request, error) {
 		msg := Message{Role: m.Role, Content: contentText(m.Content), ToolCallID: m.ToolCallID}
 		for _, tc := range m.ToolCalls {
 			msg.ToolCalls = append(msg.ToolCalls, tc.Function.Name)
+			msg.ToolCallIDs = append(msg.ToolCallIDs, tc.ID)
 		}
 		req.Messages = append(req.Messages, msg)
 	}

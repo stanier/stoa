@@ -127,3 +127,27 @@ func TestMatchAndUnmatched(t *testing.T) {
 		t.Fatalf("pending = %d", f.Pending())
 	}
 }
+
+func TestToolResultsBothEncodings(t *testing.T) {
+	r := fakellm.Request{Messages: []fakellm.Message{
+		{Role: "user", Content: "hi"},
+		{Role: "assistant", ToolCalls: []string{"a", "b"}, ToolCallIDs: []string{"c1", "c2"}},
+		{Role: "tool", ToolCallID: "c1", Content: "one"},
+		{Role: "tool", ToolCallID: "c2", Content: "two"},
+		{Role: "user", Content: "[Tool result for c]: three"},
+		{Role: "user", Content: "[Tool error for d]: four"},
+	}}
+	got := r.ToolResults()
+	want := []fakellm.ToolResult{{"a", "c1", "one"}, {"b", "c2", "two"}, {"c", "", "three"}, {"d", "", "four"}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("result %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if !r.HasToolResult("d") || r.HasToolResult("e") {
+		t.Error("HasToolResult")
+	}
+}

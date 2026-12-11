@@ -171,7 +171,7 @@ func testAllowlistSurvivesRestart(t *testing.T, postgres bool) {
 		fakellm.Reply{Match: notRevealed(allowed), ToolCalls: []fakellm.ToolCall{{Name: "list_tools"}}},
 		// The model tries the blocked tool anyway (e.g. after a prompt injection).
 		fakellm.Reply{Match: offers(allowed), ToolCalls: []fakellm.ToolCall{{Name: blocked, Arguments: `{"path":"x.txt","content":"x"}`}}},
-		fakellm.Reply{Match: contains("[Tool error for " + blocked + "]"), Content: "Not allowed."},
+		fakellm.Reply{Match: resultFor(blocked), Content: "Not allowed."},
 	)
 	c = a.dial(id)
 	c.send("write x.txt")

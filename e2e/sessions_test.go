@@ -153,7 +153,7 @@ func TestAgentd_PermissionMention(t *testing.T) {
 	llm.Script(
 		fakellm.Reply{Match: notRevealed(tool), ToolCalls: []fakellm.ToolCall{{Name: "list_tools"}}},
 		fakellm.Reply{Match: offers(tool), ToolCalls: []fakellm.ToolCall{{Name: tool, Arguments: `{"path":"."}`}}},
-		fakellm.Reply{Match: contains("[Tool result for " + tool + "]"), Content: "Listed."},
+		fakellm.Reply{Match: resultFor(tool), Content: "Listed."},
 	)
 	id := a.createSession(agentproto.SessionConfig{})
 	c := a.dial(id)
@@ -192,11 +192,11 @@ func TestAgentd_SubAgent(t *testing.T) {
 		fakellm.Reply{Match: isChild, Content: "Mars has two moons: Phobos and Deimos."},
 		fakellm.Reply{Match: parent(notRevealed("spawn_agent")), ToolCalls: []fakellm.ToolCall{{Name: "list_tools"}}},
 		fakellm.Reply{Match: parent(func(r fakellm.Request) bool {
-			return r.HasTool("spawn_agent") && !r.Contains("[Tool result for spawn_agent]")
+			return r.HasTool("spawn_agent") && !r.HasToolResult("spawn_agent")
 		}),
 			ToolCalls: []fakellm.ToolCall{{Name: "spawn_agent", Arguments: `{"task":"count the moons of Mars"}`}}},
 		fakellm.Reply{Match: parent(func(r fakellm.Request) bool {
-			return r.Contains("[Tool result for spawn_agent]") && !strings.HasPrefix(r.LastUser(), "[Agent ")
+			return r.HasToolResult("spawn_agent") && !strings.HasPrefix(r.LastUser(), "[Agent ")
 		}), Content: "I've asked a helper."},
 		fakellm.Reply{Match: parent(func(r fakellm.Request) bool { return strings.HasPrefix(r.LastUser(), "[Agent ") }),
 			Content: "Mars has two moons."},
