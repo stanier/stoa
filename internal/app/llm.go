@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/stanier/stoa/internal/agentskills"
@@ -12,6 +13,7 @@ import (
 	"github.com/stanier/stoa/internal/logging"
 	"github.com/stanier/stoa/internal/prompts"
 	"github.com/stanier/stoa/internal/skills"
+	"github.com/stanier/stoa/internal/tooltrust"
 )
 
 // SetupLLMClient creates an LLM client for the configured default provider.
@@ -138,6 +140,12 @@ func BuildLLMContextFiltered(
 
 	// Step 5: convert filtered skills.Tool → llm.Tool for API calls.
 	llmTools := skillsToLLMTools(filteredSkillTools)
+
+	// Step 6: when tool results can be marked as untrusted, tell the model
+	// how to read the markers.
+	if len(llmTools) > 0 && tooltrust.NewPolicy(cfg).Enabled() {
+		systemPrompt = strings.TrimRight(systemPrompt, "\n") + "\n\n" + tooltrust.SystemPromptNote
+	}
 
 	return LLMContext{
 		SystemPrompt: systemPrompt,

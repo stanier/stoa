@@ -510,6 +510,12 @@ func executeToolCall(
 		return "ERROR: " + errMsg, false, nil
 	}
 
+	// Pre-tool-use hooks may block the call or rewrite its arguments.
+	if forModel, forUI, ok := gateToolCall(ctx, s, sess, toolUse, tool); !ok {
+		appendToolResult(sess, toolUse.ID, toolUse.Name, forModel, false)
+		return forUI, false, nil
+	}
+
 	// Execute the tool.
 	result, err := runTool(ctx, tool, json.RawMessage(toolUse.Parameters))
 	s.metrics.toolCallDuration.WithLabelValues(toolUse.Name).Observe(time.Since(toolStart).Seconds())
@@ -533,7 +539,7 @@ func executeToolCall(
 		logging.Warnf("agentd: tool %s returned error: %s", toolUse.Name, result.Error)
 
 		appendToolResult(sess, toolUse.ID, toolUse.Name,
-			result.Error+"\nReview your parameters and try again.", false)
+			s.toolErrorForModel(toolUse.Name, tool, result.Error)+"\nReview your parameters and try again.", false)
 		return "ERROR: " + result.Error, false, nil
 	}
 
@@ -543,10 +549,11 @@ func executeToolCall(
 	// Truncate oversized results to protect the LLM context window.
 	// Full content is stored in the session cache; the LLM can retrieve
 	// subsequent pages via the read_tool_result per-session tool.
-	paged := maybePageResult(sess, toolUse.Name, result.Content)
+	// Untrusted results are wrapped for the model; paged stays plain for the UI.
+	paged, forModel := s.presentToolResult(sess, toolUse.Name, tool, result.Content)
 
 	// Append the tool result for the next LLM iteration.
-	appendToolResult(sess, toolUse.ID, toolUse.Name, paged, true)
+	appendToolResult(sess, toolUse.ID, toolUse.Name, forModel, true)
 
 	return paged, true, nil
 }

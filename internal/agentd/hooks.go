@@ -19,7 +19,13 @@ type LoopHooks struct {
 	// content and thinking are the accumulated text for this iteration.
 	PostLLM []func(ctx context.Context, sessionID string, content string, thinking string)
 
-	// PreTool is called before each tool execution.
+	// PreToolUse hooks can allow, deny or rewrite a tool call before it runs.
+	// They run after the session's allowlist check and before the permission
+	// check; see toolhooks.go for the order and the external command hooks.
+	PreToolUse []PreToolUseHook
+
+	// PreTool is called before each tool execution. It only observes; use
+	// PreToolUse to block or change a call.
 	PreTool []func(ctx context.Context, sessionID string, toolName string, toolUseID string, params json.RawMessage)
 
 	// PostTool is called after each tool execution.

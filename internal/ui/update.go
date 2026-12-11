@@ -277,7 +277,7 @@ func (m *Model) streamFromLLM() <-chan llm.StreamChunk {
 			continue
 		}
 		if msg.Role == chat.RoleTool {
-			apiMsg := chat.NewUserMessage(fmt.Sprintf("[Tool result for %s]: %s", msg.ToolName, msg.Content))
+			apiMsg := chat.NewUserMessage(fmt.Sprintf("[Tool result for %s]: %s", msg.ToolName, m.toolResultForModel(msg.ToolName, msg.Content)))
 			apiMessages = append(apiMessages, apiMsg)
 		} else {
 			apiMessages = append(apiMessages, msg)
