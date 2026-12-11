@@ -295,7 +295,7 @@ func runAgenticLoop(
 			})
 
 			if shouldContinue {
-				s.compactBetweenSteps(ctx, sess, lastInputTokens, iterOutputTokens, sendEvent)
+				s.betweenSteps(ctx, sess, lastInputTokens, iterOutputTokens, sendEvent)
 				continue
 			}
 		}

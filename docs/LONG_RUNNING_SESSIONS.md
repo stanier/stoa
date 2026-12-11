@@ -77,6 +77,10 @@ and output tokens and the new tool results; past `compaction.compact_threshold`
 it compacts before the next call (estimating from the history when the
 provider reports no token counts).
 
+The session is also saved after every step rather than only when the turn
+ends, so a restart in the middle of a long turn keeps the steps taken so far.
+The restored session ends on a tool result, and `continue` picks the turn up.
+
 The summarizer's prompt (`internal/prompts/defaults/compaction.txt`, and
 `compaction.DefaultSummaryPrompt` where no prompt registry is set up, as in
 agentd and `/compact`) asks for what an agent needs to carry on: the user's
