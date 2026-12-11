@@ -310,12 +310,26 @@ func (sm *ServerManager) discoverLate(name string, conn *ServerConnection, clien
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(sm.ctx, reconnectDialTimeout)
-	descs, err := client.ListTools(ctx)
-	cancel()
-	if err != nil {
-		logging.Warnf("MCP server %q: ListTools after late connect failed: %v", name, err)
-		return
+	// A healthy server may never reconnect again, so a failed listing is
+	// retried here rather than left for the next reconnect.
+	var descs []ToolDescription
+	for backoff := time.Second; ; backoff = min(backoff*2, 5*time.Minute) {
+		ctx, cancel := context.WithTimeout(sm.ctx, reconnectDialTimeout)
+		var err error
+		descs, err = client.ListTools(ctx)
+		cancel()
+		if err == nil {
+			break
+		}
+		logging.Warnf("MCP server %q: ListTools after late connect failed (%v), retrying in %v", name, err, backoff)
+		select {
+		case <-sm.ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if sm.currentClient(name) != client {
+			return // reconnected meanwhile; that connect lists the tools
+		}
 	}
 
 	sm.mu.Lock()

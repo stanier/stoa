@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stanier/stoa/internal/agentproto"
 	"github.com/stanier/stoa/internal/chat"
 )
 
@@ -46,7 +47,25 @@ func TestEvict_IdleSessionDroppedThenReloadedOnUse(t *testing.T) {
 		t.Fatal("idle session still in memory")
 	}
 
+	// The session list still shows its message count from the DB.
 	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, asUser(httptest.NewRequest(http.MethodGet, "/sessions", nil), "u1"))
+	var infos []agentproto.SessionInfo
+	_ = json.NewDecoder(rec.Body).Decode(&infos)
+	found := false
+	for _, in := range infos {
+		if in.ID == sess.id {
+			found = true
+			if in.MessageCount != 6 {
+				t.Errorf("listed message count = %d for an evicted session, want 6", in.MessageCount)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("evicted session missing from the list (%d listed)", len(infos))
+	}
+
+	rec = httptest.NewRecorder()
 	req := asUser(httptest.NewRequest(http.MethodGet, "/sessions/"+sess.id+"/messages", nil), "u1")
 	s.Router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -94,6 +113,15 @@ func TestEvict_KeepsSessionsInUse(t *testing.T) {
 		sess.mu.Unlock()
 		if s.evictIdleSessions(later, time.Hour) != 0 {
 			t.Fatal("evicted an ACP session")
+		}
+	})
+	t.Run("sub-agent running", func(t *testing.T) {
+		s, sess := newEvictDBSession(t)
+		sess.mu.Lock()
+		sess.subAgents = map[string]*SubAgent{"a": {id: "a", status: SubAgentStatusRunning}}
+		sess.mu.Unlock()
+		if s.evictIdleSessions(later, time.Hour) != 0 {
+			t.Fatal("evicted a session with a running sub-agent")
 		}
 	})
 	t.Run("recently used", func(t *testing.T) {
@@ -172,5 +200,59 @@ func TestIdleSessionTTL_Config(t *testing.T) {
 	s.cfg.Agentd.IdleSessionTTL = -1
 	if got := s.idleSessionTTL(); got != 0 {
 		t.Errorf("disabled = %v", got)
+	}
+}
+
+// With Postgres, start-up loads nothing; sessions are listed from the DB and
+// loaded on first use, through the HTTP API and the local client alike.
+func TestStartup_DBSessionsLoadOnFirstUse(t *testing.T) {
+	_, sess := newEvictDBSession(t)
+	id := sess.id
+
+	s2, _ := newRestoreDBServer(t)
+	s2.cfg.Agentd.SessionDir = t.TempDir() // the compose setup sets both
+	s2.loadPersistedSessions()
+	if inMemory(s2, id) {
+		t.Fatal("start-up preloaded a Postgres session")
+	}
+
+	infos, err := NewLocalClient(s2).ListSessions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := false
+	for _, in := range infos {
+		if in.ID == id {
+			listed = true
+			if in.MessageCount != 4 {
+				t.Errorf("local list message count = %d, want 4", in.MessageCount)
+			}
+		}
+	}
+	if !listed {
+		t.Fatal("local client doesn't list a session that isn't loaded")
+	}
+
+	got, err := s2.acquireSession(context.Background(), id)
+	if err != nil || got == nil {
+		t.Fatalf("first use: %v, %v", got, err)
+	}
+	defer got.release()
+	if n := len(nonSystemContents(got)); n != 4 {
+		t.Fatalf("loaded %d messages, want 4", n)
+	}
+}
+
+// Finished sub-agents stay listed but don't pin the session in memory.
+func TestEvict_FinishedSubAgentsDontPinSession(t *testing.T) {
+	s, sess := newEvictDBSession(t)
+	sess.mu.Lock()
+	sess.subAgents = map[string]*SubAgent{
+		"a": {id: "a", status: SubAgentStatusCompleted},
+		"b": {id: "b", status: SubAgentStatusCancelled},
+	}
+	sess.mu.Unlock()
+	if s.evictIdleSessions(time.Now().Add(2*time.Hour), time.Hour) != 1 || inMemory(s, sess.id) {
+		t.Fatal("finished sub-agents kept the session in memory")
 	}
 }

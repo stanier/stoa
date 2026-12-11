@@ -30,31 +30,17 @@ are done. Also done:
 - **MCP servers that are down at start-up** are retried with backoff and their
   tools registered when they come up. Servers connect in parallel.
 - **One running turn per session**, shared by every WebSocket and the local
-  client, so two tabs can't run two agent loops on one history. A dead
+  client, so two tabs (or two ACP runs) can't run two agent loops on one history. A dead
   WebSocket writer stops after the first failed send instead of logging per chunk.
-- **Idle sessions leave memory.** With Postgres, a session unused for
-  `agentd.idle_session_ttl` (default 1h) is saved and dropped, and loaded again
-  on next use.
-
-### Every session is loaded at start-up
-**File:** `internal/agentd/server.go` (`loadSessionsFromDB`)
-
-Start-up still reads every session and all of its messages into memory; the
-idle sweep then drops them after the TTL. Loading lazily needs a DB-backed
-session list for `LocalClient.ListSessions`, which only reads memory today.
-
-### ACP turns don't share the session turn lock
-**File:** `internal/agentd/handlers_acp.go`
-
-ACP runs serialise among themselves but not with a WebSocket turn on the same
-session. ACP sessions are separate in practice, so this is low risk.
-
-### Thundering herd on bridge auth cache
-**File:** `internal/bridges/base.go` (`ResolveAccessPolicy`)
-
-On a cache miss the status is fetched without an in-flight guard, so
-concurrent misses for one user all call authd. Each bridge reads messages in
-one loop today, which limits it. A `singleflight` would close it.
+- **Idle sessions leave memory.** With Postgres, start-up no longer loads every
+  session and its messages; sessions load on first use, the session list reads
+  Postgres (message counts included), and a session unused for
+  `agentd.idle_session_ttl` (default 1h) is saved and dropped again.
+- **Bridge auth lookups**: concurrent cache misses for one user share one authd
+  request, expired entries are pruned, and identifiers are URL-escaped (a
+  plus-addressed email used to arrive at authd with a space).
+- **Old tool results are cleared** from what the model is sent once they pass
+  200 KB (`agentd.tool_result_clearing`), keeping the stored history whole.
 
 ### Full re-render on every viewport update
 **File:** `internal/ui/view.go` (markdown rendering)

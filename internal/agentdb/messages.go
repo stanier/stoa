@@ -123,3 +123,27 @@ func (d *DB) MessageCount(ctx context.Context, sessionID string) (int, error) {
 	).Scan(&count)
 	return count, err
 }
+
+// MessageCounts returns the number of persisted messages for each of ids, in
+// one query. Sessions with no messages are absent from the map.
+func (d *DB) MessageCounts(ctx context.Context, ids []string) (map[string]int, error) {
+	counts := make(map[string]int, len(ids))
+	if len(ids) == 0 {
+		return counts, nil
+	}
+	rows, err := d.pool.Query(ctx,
+		`SELECT session_id, COUNT(*) FROM agentd_messages WHERE session_id = ANY($1) GROUP BY session_id`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("agentdb: message counts: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, fmt.Errorf("agentdb: message counts: %w", err)
+		}
+		counts[id] = n
+	}
+	return counts, rows.Err()
+}

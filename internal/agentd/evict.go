@@ -2,6 +2,8 @@ package agentd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/stanier/stoa/internal/logging"
@@ -51,6 +53,35 @@ func (sess *Session) release() {
 	sess.lastUsed = time.Now()
 }
 
+// waitTurn takes the session's turn lock, waiting for a running turn to end.
+// It fails when ctx ends first. Callers call endTurn when the turn is over.
+func (sess *Session) waitTurn(ctx context.Context) error {
+	select {
+	case sess.turnSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for the session's running turn: %w", ctx.Err())
+	}
+}
+
+// tryTurn takes the session's turn lock if no turn is running.
+func (sess *Session) tryTurn() bool {
+	select {
+	case sess.turnSem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// errTurnRunning is returned by history rewrites (clear, compact, restore)
+// while a turn is running: the turn would append to the old history and its
+// messages would be lost.
+var errTurnRunning = errors.New("a turn is running on this session; try again when it finishes")
+
+// endTurn releases the turn lock taken by waitTurn or tryTurn.
+func (sess *Session) endTurn() { <-sess.turnSem }
+
 // acquireSession returns the live session for id, loading it from Postgres
 // when it isn't in memory, and marks it in use. It returns nil, nil when the
 // session doesn't exist. Call release when done.
@@ -84,7 +115,7 @@ func (s *Server) StartIdleEviction() {
 	if s.agentDB == nil || ttl <= 0 {
 		return
 	}
-	every := min(ttl/2, 5*time.Minute)
+	every := max(min(ttl/2, 5*time.Minute), time.Second)
 	go func() {
 		ticker := time.NewTicker(every)
 		defer ticker.Stop()
@@ -162,9 +193,22 @@ func (sess *Session) idleLocked(now time.Time, ttl time.Duration) bool {
 	}
 	return sess.refs == 0 &&
 		sess.source != "acp" &&
-		len(sess.subAgents) == 0 &&
+		!sess.subAgentsActiveLocked() &&
+		len(sess.resultQueue) == 0 &&
 		len(sess.permPending) == 0 &&
 		now.Sub(last) > ttl
+}
+
+// subAgentsActiveLocked reports whether a sub-agent is still running or
+// waiting. Finished ones stay in sess.subAgents for list_agents and don't
+// keep the session in memory. Caller holds sess.mu.
+func (sess *Session) subAgentsActiveLocked() bool {
+	for _, sa := range sess.subAgents {
+		if sa.status == SubAgentStatusRunning || sa.status == SubAgentStatusWaiting {
+			return true
+		}
+	}
+	return false
 }
 
 // savedLocked reports whether Postgres holds the session's whole history.

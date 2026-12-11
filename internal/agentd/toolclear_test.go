@@ -2,6 +2,7 @@ package agentd
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/stanier/stoa/internal/chat"
 	"github.com/stanier/stoa/internal/config"
 	"github.com/stanier/stoa/internal/llm"
+	"github.com/stanier/stoa/internal/skills"
 )
 
 func clearingServer(t *testing.T, keep, clearAt int) *Server {
@@ -39,7 +41,7 @@ func view(s *Server, sess *Session) []chat.Message {
 func clearedCount(msgs []chat.Message) int {
 	n := 0
 	for _, m := range msgs {
-		if m.Role == chat.RoleTool && strings.HasPrefix(m.Content, "[Older tool result cleared") {
+		if isToolResult(m) && strings.Contains(m.Content, "[Older tool result cleared") {
 			n++
 		}
 	}
@@ -194,5 +196,44 @@ func TestToolClearing_AppliedToLLMCalls(t *testing.T) {
 		if m.Role == chat.RoleTool && len(m.Content) != 800 {
 			t.Fatal("stored history was changed")
 		}
+	}
+}
+
+// bigTool returns size bytes of output.
+type bigTool struct{ size int }
+
+func (b bigTool) Name() string              { return "big_read" }
+func (b bigTool) Description() string       { return "returns a lot" }
+func (b bigTool) Schema() skills.ToolSchema { return skills.ToolSchema{Type: "object"} }
+func (b bigTool) Execute(context.Context, json.RawMessage) (skills.ToolResult, error) {
+	return skills.ToolResult{Success: true, Content: strings.Repeat("y", b.size)}, nil
+}
+
+// History produced by the real tool path (executeToolCall), not hand-built
+// tool messages.
+func TestToolClearing_ResultsFromTheLoop(t *testing.T) {
+	s := clearingServer(t, 2, 50_000)
+	s.skillRegistry.RegisterTool(bigTool{size: 30_000})
+	sess := restrictedSession(s, []string{"big_read"})
+	sess.messages = append(sess.messages, chat.NewUserMessage("read things"))
+	for i := 0; i < 5; i++ {
+		if _, _, err := executeToolCall(context.Background(), s, sess,
+			&llm.ToolUse{ID: "t", Name: "big_read", Parameters: json.RawMessage(`{}`)}, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	v := view(s, sess)
+	var cleared, full int
+	for _, m := range v {
+		switch {
+		case strings.HasPrefix(m.Content, "[Tool result for big_read]: [Older tool result cleared"):
+			cleared++
+		case strings.HasPrefix(m.Content, "[Tool result for big_read]: yyy"):
+			full++
+		}
+	}
+	if cleared != 3 || full != 2 {
+		t.Fatalf("cleared %d and kept %d of the loop's results, want 3 and 2", cleared, full)
 	}
 }
