@@ -209,7 +209,6 @@ func TestAgentd_TwoToolCallsInOneResponse(t *testing.T) {
 	c.send("time in Tokyo and London?")
 	tr := c.untilDone(nil)
 
-	knownBug(t, "agentd runs only the last tool call of a response")
 	res := toolResults(tr)[tool]
 	if len(res) != 2 {
 		t.Fatalf("want both calls to run, got %d tool results: %+v", len(res), res)

@@ -5,6 +5,14 @@ AGENTS.md) and add an entry at the end. Newest entry first. Keep each entry
 short: what changed, what was verified and how, what is left or broken, and
 the next step you'd take. Don't paste logs; link the commit, PR or test.
 
+## 2026-12-11 · integration of the open PRs
+
+- The integration branch merges the day's open PRs into dev. With them, the
+  two remaining known-bug checks pass: several tool calls in one response
+  all run (PR 17) and the compaction summary reaches the model (PR 15). Both
+  checks now run normally and both features are marked passing.
+- Verified with `make e2e` (Postgres included) and `go test ./...`.
+
 ## 2026-12-11 · full-stack login and chat check
 
 - `TestFullStack_LoginAndChat` runs local-idp, apikeyd, authd, agentd (with
