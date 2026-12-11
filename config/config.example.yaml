@@ -29,6 +29,7 @@ llm:
       # top_k: 40                     # Anthropic only
       # enable_thinking: true         # Anthropic extended thinking
       # thinking_budget_tokens: 10000
+      # prompt_caching: false        # Anthropic prompt caching of tools, system prompt and history (on by default)
 
     # Additional providers (e.g. a bigger model for occasional use)
     # - name: anthropic-opus
