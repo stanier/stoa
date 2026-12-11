@@ -181,7 +181,7 @@ func matchTools(tools []llm.Tool, p listToolsParams) (matched []llm.Tool, unknow
 // searchWords splits a query into lower-case words of two or more letters.
 func searchWords(query string) []string {
 	fields := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
 	})
 	words := fields[:0]
 	for _, f := range fields {
