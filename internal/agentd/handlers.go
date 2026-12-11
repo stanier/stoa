@@ -564,21 +564,30 @@ func (s *Server) reattachLLMKey(r *http.Request, sess *Session) {
 // wsWriter wraps a websocket.Conn with a mutex so concurrent goroutines can
 // safely call send. (x/net/websocket does not guarantee concurrent writes.)
 type wsWriter struct {
-	ws *websocket.Conn
-	mu sync.Mutex
+	ws     *websocket.Conn
+	mu     sync.Mutex
+	broken bool // a send failed; the connection is gone
 }
 
 // send serialises ev as JSON and writes it to the WebSocket.
+//
+// A turn can outlive its connection (it keeps running so its result is saved).
+// After the first failed send the writer drops events quietly, instead of
+// encoding and logging a warning for every streamed chunk.
 func (w *wsWriter) send(ev agentproto.Event) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.broken {
+		return
+	}
 	data, err := json.Marshal(ev)
 	if err != nil {
 		logging.Warnf("agentd: failed to marshal event: %v", err)
 		return
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	if err := websocket.Message.Send(w.ws, string(data)); err != nil {
-		logging.Warnf("agentd: WS send error: %v", err)
+		w.broken = true
+		logging.Warnf("agentd: WS send error, dropping further events on this connection: %v", err)
 	}
 }
 
@@ -639,8 +648,9 @@ func (s *Server) serveWebSocket(ws *websocket.Conn, sess *Session, token string)
 	// Wire per-session tool implementations (spawn_agent, message_agent, etc.).
 	registerSubAgentTools(s, sess, sendEvent)
 
-	// agentSem prevents overlapping agentic loop invocations for this session.
-	agentSem := make(chan struct{}, 1)
+	// agentSem prevents overlapping agentic loop invocations for this session,
+	// across all of its connections.
+	agentSem := sess.turnSem
 
 	// agentResultForwarder: drains sub-agent results from sess.resultQueue, emits
 	// an AgentCompleted event, injects the result as a user message, then re-runs

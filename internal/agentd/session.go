@@ -69,6 +69,11 @@ type Session struct {
 	historyGen   uint64
 	persistedGen uint64
 
+	// turnSem allows one agentic loop at a time on this session. It lives on
+	// the session, not the connection, so a second tab or a reconnect while a
+	// turn is running can't start a second loop on the same history.
+	turnSem chan struct{}
+
 	// persistMu serialises persistSession for this session, so a rewrite and an
 	// append (or two session-file writes) never interleave.
 	persistMu sync.Mutex
@@ -158,6 +163,7 @@ func newSession(id, persona, source, userID, llmKey string, allowedTools []strin
 		resultQueue:     make(chan subAgentResult, 20),
 		perSessionTools: make(map[string]skills.Tool),
 		resultCache:     make(map[string]string),
+		turnSem:         make(chan struct{}, 1),
 		createdAt:       time.Now(),
 	}
 }

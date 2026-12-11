@@ -459,8 +459,9 @@ func (l *localConn) serve() {
 	// Wire per-session tools (spawn_agent, message_agent, etc.).
 	registerSubAgentTools(l.srv, l.sess, sendEvent)
 
-	// agentSem: at most one agentic loop running per session at a time.
-	agentSem := make(chan struct{}, 1)
+	// agentSem: at most one agentic loop running per session at a time,
+	// shared with every other connection to the session.
+	agentSem := l.sess.turnSem
 
 	// agentResultForwarder: drains sub-agent results from sess.resultQueue, emits
 	// an AgentCompleted event, injects the result as a user message, then re-runs
