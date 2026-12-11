@@ -321,6 +321,11 @@ type MCPServerConfig struct {
 	AllowedDomains []string                 `mapstructure:"allowed_domains"` // For Docker transport: restrict outbound to these domains via proxy (empty = allow all public)
 	ProxySubnet    string                   `mapstructure:"proxy_subnet"`    // For Docker transport: CIDR of the container's isolated network (e.g. "172.28.1.0/24"); enables proxy injection
 	Policies       []PermissionPolicyConfig `mapstructure:"policies"`        // Inline permission policies
+	// PassUserID sends the ID of the user each tool call acts for in the
+	// call's _meta ("stoa/user_id"), so a server such as mcp-memory can keep
+	// each user's data apart. Off by default: the ID goes only to servers
+	// that are trusted with it.
+	PassUserID bool `mapstructure:"pass_user_id"`
 }
 
 // VolumeConfig represents a Docker volume mount

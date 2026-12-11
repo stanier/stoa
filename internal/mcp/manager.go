@@ -250,7 +250,8 @@ func (sm *ServerManager) DiscoverTools(ctx context.Context) ([]skills.Tool, erro
 
 		// Convert MCP tools to skills.Tool adapters
 		for _, toolDesc := range tools {
-			adapter := NewMCPToolAdapter(conn.Client, conn.Config.Name, toolDesc)
+			adapter := NewMCPToolAdapter(conn.Client, conn.Config.Name, toolDesc).
+				WithUserID(conn.Config.PassUserID)
 			allTools = append(allTools, adapter)
 		}
 	}

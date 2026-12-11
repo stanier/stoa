@@ -105,6 +105,10 @@ mcp:
           read_only: false
       env:
         MEMORY_DB_PATH: /data/memory.db
+      # Send the signed-in user's ID with each call so every user gets their
+      # own memory store. Add args: ["-require-user"] to refuse calls that
+      # don't carry one.
+      pass_user_id: true
       policies:
         - tool_pattern: "mcp_agent-memory_*"
           rank: 0

@@ -13,6 +13,7 @@ type MCPToolAdapter struct {
 	client      *Client
 	serverName  string
 	description ToolDescription
+	passUserID  bool // send the caller's user ID in each call's _meta
 }
 
 // NewMCPToolAdapter creates a new MCP tool adapter
@@ -22,6 +23,14 @@ func NewMCPToolAdapter(client *Client, serverName string, desc ToolDescription) 
 		serverName:  serverName,
 		description: desc,
 	}
+}
+
+// WithUserID makes the adapter send the caller's user ID (see WithCallerUser)
+// to the server with every call, so the server can keep each user's data
+// apart. Turn it on only for servers trusted with the ID.
+func (a *MCPToolAdapter) WithUserID(on bool) *MCPToolAdapter {
+	a.passUserID = on
+	return a
 }
 
 // Name returns the tool name
@@ -66,10 +75,16 @@ func (a *MCPToolAdapter) Execute(ctx context.Context, params json.RawMessage) (s
 	}
 
 	// Call MCP tool
-	result, err := a.client.CallTool(ctx, CallToolParams{
+	call := CallToolParams{
 		Name:      a.description.Name,
 		Arguments: args,
-	})
+	}
+	if a.passUserID {
+		if userID := CallerUser(ctx); userID != "" {
+			call.Meta = map[string]interface{}{MetaUserID: userID}
+		}
+	}
+	result, err := a.client.CallTool(ctx, call)
 
 	if err != nil {
 		return skills.ToolResult{
