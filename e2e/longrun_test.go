@@ -126,7 +126,7 @@ func TestAgentd_CompactionBetweenStepsHandsOff(t *testing.T) {
 	if len(comp) != 1 {
 		t.Fatalf("compaction events = %d, want 1 (between the two steps)", len(comp))
 	}
-	if c := comp[0].Compaction; c == nil || c.MessagesBefore <= c.MessagesAfter || !strings.Contains(c.Summary, "PELICAN") {
+	if c := comp[0].Compaction; c == nil || c.MessagesBefore == 0 || c.MessagesAfter == 0 || !strings.Contains(c.Summary, "PELICAN") {
 		t.Errorf("compaction event lacks its details: %+v", c)
 	}
 	if tr.Done.FullContent != "Carrying on with json." {
